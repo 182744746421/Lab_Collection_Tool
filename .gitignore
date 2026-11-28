@@ -1,0 +1,17 @@
+.idea/
+venv/
+__pycache__/
+*.pyc
+*.log
+*.toc
+*.pkg
+*.html
+build/
+dist/
+*.spec
+*.bat
+*.html
+*.ico
+*.zip
+*.txt
+*.exe
