@@ -21,6 +21,10 @@ from PySide6.QtWidgets import (
 from core.bridge import get_shared_bridge, shared_bridge
 from core.config import load_config, save_config
 from core.logbus import bus, log
+try:                                    # 使用指南网页，缺文件不影响主程序
+    from guide_site import open_guide as _open_guide
+except Exception:                       # pragma: no cover
+    _open_guide = None
 from core.proxy import (
     CANDIDATE_PORTS, DEFAULT_DOMESTIC, DEFAULT_OVERSEAS, FIXED_BYPASS, MODE_LABELS,
     PRESETS, addr_url, apply_policy_to_system, clear_windows_proxy,
@@ -177,6 +181,16 @@ class PageProxy(QWidget):
         head.addWidget(t)
         head.addStretch()
         head.addWidget(sub)
+        self.btn_guide = QPushButton("使用指南 ↗")
+        self.btn_guide.setCursor(Qt.PointingHandCursor)
+        self.btn_guide.setToolTip("打开代理使用说明（本机网页，离线可用）")
+        self.btn_guide.setStyleSheet(
+            "QPushButton{background:#1B2230;color:#C7D1E3;border:1px solid #33405A;"
+            "border-radius:8px;padding:4px 12px;font-size:12px;}"
+            "QPushButton:hover{background:#243049;color:#FFFFFF;border:1px solid #5B7DF0;}"
+        )
+        self.btn_guide.clicked.connect(self.open_guide_page)
+        head.addWidget(self.btn_guide)
         root.addLayout(head)
 
         # 状态卡
@@ -593,6 +607,22 @@ class PageProxy(QWidget):
         if ov.get("exit_ip"):
             log(f"海外探测出口：{ov['exit_ip']}", "info")
         self.refresh_system_status()
+
+    # ==================== 使用指南 ====================
+    def open_guide_page(self):
+        """在 127.0.0.1 起本地网页服务，用默认浏览器打开使用指南"""
+        if _open_guide is None:
+            QMessageBox.warning(
+                self, "找不到 guide_site.py",
+                "请把 guide_site.py 放到与 page_proxy.py 同一目录（G:\\the location of software）")
+            log("使用指南：缺少 guide_site.py", "error")
+            return
+        url = _open_guide()
+        if url:
+            log(f"使用指南已打开：{url}", "ok")
+        else:
+            QMessageBox.warning(self, "启动失败", "使用指南服务起不来（端口被占或被系统拦截）")
+            log("使用指南：本地服务启动失败", "error")
 
     # ==================== 本地桥 ====================
     def _bridge_upstream(self) -> dict:
