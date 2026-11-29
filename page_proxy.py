@@ -1,6 +1,730 @@
-from PySide6.QtWidgets import QWidget, QLabel, QVBoxLayout
-class PageProxy(QWidget):
-    def __init__(self):
-        super().__init__()
+# -*- coding: utf-8 -*-
+"""代理中心
+
+三件事说清楚：
+1. 程序自己发请求 -> 用「策略」（跟随系统 / 直连 / 自定义），只影响本程序；
+2. 让 Edge/Chrome 等外部浏览器走代理 -> 写「系统代理」，Windows 只支持 HTTP，
+   所以只剩 SOCKS 的上游（v2rayN 10808）用「本地 HTTP 桥」转一手；
+3. 验证代理到底有没有生效 -> 比对 直连出口 IP 与 代理出口 IP + 海外站点可达性。
+"""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QThread, Signal, QDateTime
+from PySide6.QtGui import QColor, QTextCursor, QDesktopServices
+from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import (
+    QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGroupBox, QLineEdit,
+    QPushButton, QComboBox, QCheckBox, QFrame, QTextEdit, QMessageBox,
+    QSizePolicy, QListWidget, QListWidgetItem, QGridLayout,
+)
+
+from core.bridge import get_shared_bridge, shared_bridge
+from core.config import load_config, save_config
+from core.logbus import bus, log
+from core.proxy import (
+    CANDIDATE_PORTS, DEFAULT_DOMESTIC, DEFAULT_OVERSEAS, FIXED_BYPASS, MODE_LABELS,
+    PRESETS, addr_url, apply_policy_to_system, clear_windows_proxy,
+    disable_windows_proxy, parse_addr, policy_summary, read_system_proxy,
+    restore_system_proxy, scan_local_proxies, system_proxy_text, verify_policy,
+)
+
+LEVEL_COLORS = {"info": "#9AA6BA", "ok": "#5BD08B", "warn": "#E0A33E", "error": "#FF6B6B"}
+
+STYLE = """
+QWidget#PageProxy { background: #0F1218; }
+QGroupBox {
+    color: #E4E7ED; font-size: 13px; font-weight: 600;
+    border: 1px solid #242A37; border-radius: 12px;
+    margin-top: 12px; padding: 12px 10px 10px 10px;
+    background: #151922;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #E4E7ED; }
+QLabel { color: #B0B8CC; font-size: 12px; }
+QLabel#FieldName { color: #7C879B; }
+QLabel#Value { color: #ECEFF4; font-weight: 600; }
+QLineEdit, QComboBox {
+    background: #1B202B; color: #ECEFF4; border: 1px solid #2A3140;
+    border-radius: 8px; padding: 5px 9px; min-height: 20px; font-size: 12px;
+}
+QLineEdit:focus, QComboBox:focus { border: 1px solid #7A9BFF; }
+QLineEdit:disabled, QComboBox:disabled { color: #5F6879; background: #171B23; }
+QPushButton {
+    background: #232A38; color: #DCE2EE; border: 1px solid #2E3647;
+    border-radius: 8px; padding: 6px 12px; font-size: 12px;
+}
+QPushButton:hover { border: 1px solid #7A9BFF; color: #fff; }
+QPushButton:pressed { background: #2C3446; }
+QPushButton:disabled { color: #5F6879; border-color: #242A37; }
+QPushButton#Primary {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3B5BDB, stop:1 #5B7DF0);
+    color: #FFFFFF; border: none; font-weight: 600;
+}
+QPushButton#Primary:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4567F0, stop:1 #6B8AFF); }
+QPushButton#Preset { text-align: left; padding: 5px 10px; }
+QTextEdit {
+    background: #0C0F14; color: #C7D0E0; border: 1px solid #242A37;
+    border-radius: 10px; font-family: Consolas, 'Microsoft YaHei UI'; font-size: 12px;
+    padding: 6px;
+}
+QListWidget {
+    background: #0C0F14; color: #C7D0E0; border: 1px solid #242A37;
+    border-radius: 10px; font-size: 12px; outline: none; padding: 4px;
+}
+QListWidget::item { padding: 4px 6px; border-radius: 6px; }
+QListWidget::item:hover { background: #1B202B; }
+QFrame#Chip { background: #151922; border: 1px solid #242A37; border-radius: 10px; }
+QLabel#Verdict {
+    background: #10141C; border: 1px solid #242A37; border-radius: 10px;
+    padding: 8px 10px; font-size: 12px;
+}
+"""
+
+
+class Chip(QFrame):
+    """状态卡：标题 + 值 + 左侧色条"""
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("Chip")
+        self.setMinimumHeight(58)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("代理页面"))
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(1)
+        self.lab_title = QLabel(title)
+        self.lab_title.setStyleSheet("color:#7C879B;font-size:11px;")
+        self.lab_value = QLabel("未检测")
+        self.lab_value.setStyleSheet("color:#9AA6BA;font-size:13px;font-weight:600;")
+        lay.addWidget(self.lab_title)
+        lay.addWidget(self.lab_value)
+
+    def set_state(self, text: str, color: str = "#9AA6BA", tip: str = ""):
+        self.lab_value.setText(text)
+        self.lab_value.setStyleSheet(f"color:{color};font-size:13px;font-weight:600;")
+        self.setStyleSheet(
+            f"QFrame#Chip{{background:#151922;border:1px solid {color}55;"
+            f"border-left:3px solid {color};border-radius:10px;}}"
+        )
+        if tip:
+            self.setToolTip(tip)
+
+
+class DetectThread(QThread):
+    """扫描本机代理端口"""
+    sig_done = Signal(list, str)
+
+    def __init__(self, target: str, timeout: float = 4.0):
+        super().__init__()
+        self.target = target
+        self.timeout = timeout
+
+    def run(self):
+        try:
+            res = scan_local_proxies(self.target, self.timeout)
+            self.sig_done.emit(res, "")
+        except Exception as e:  # pragma: no cover
+            self.sig_done.emit([], str(e))
+
+
+class VerifyThread(QThread):
+    """一键验证：直连 IP / 代理 IP / 海外站 / 国内站"""
+    sig_done = Signal(dict)
+
+    def __init__(self, policy: dict, overseas: str, domestic: str, timeout: float = 8.0):
+        super().__init__()
+        self.policy = dict(policy or {})
+        self.overseas = overseas
+        self.domestic = domestic
+        self.timeout = timeout
+
+    def run(self):
+        try:
+            res = verify_policy(self.policy, self.overseas, self.domestic, self.timeout)
+        except Exception as e:  # pragma: no cover
+            res = {"ok": False, "level": "error", "verdict": f"验证异常：{e}",
+                   "direct_ip": "", "proxy_ip": "", "overseas": {}, "domestic": {}}
+        self.sig_done.emit(res)
+
+
+class PageProxy(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("PageProxy")
+        self.setStyleSheet(STYLE)
+        self._detect_thread = None
+        self._verify_thread = None
+        self._bridge: HttpProxyBridge | None = None
+        self._last_verify = {}
+        self._build_ui()
+        bus().sig_log.connect(self._append_log)
+        self._load_from_config()
+        self.refresh_system_status()
+        self.refresh_bridge_state()
+        log("代理中心已就绪：自动检测 / 预设 / 本地 HTTP 桥 / 一键验证", "info")
+
+    # ==================== UI ====================
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(16, 12, 16, 12)
+        root.setSpacing(8)
+
+        # 标题
+        head = QHBoxLayout()
+        t = QLabel("代理中心")
+        t.setStyleSheet("color:#F2F5FA;font-size:18px;font-weight:700;")
+        sub = QLabel(f"固定直连：{' / '.join(FIXED_BYPASS)}（不可删除）")
+        sub.setStyleSheet("color:#6F7A8D;font-size:11px;")
+        head.addWidget(t)
+        head.addStretch()
+        head.addWidget(sub)
+        root.addLayout(head)
+
+        # 状态卡
+        chips = QHBoxLayout()
+        chips.setSpacing(8)
+        self.chip_mode = Chip("当前策略")
+        self.chip_sys = Chip("系统代理")
+        self.chip_bridge = Chip("本地 HTTP 桥")
+        self.chip_test = Chip("最近验证")
+        for c in (self.chip_mode, self.chip_sys, self.chip_bridge, self.chip_test):
+            chips.addWidget(c)
+        root.addLayout(chips)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        root.addLayout(body, 1)
+
+        # ---------- 左列 ----------
+        left = QWidget()
+        left.setFixedWidth(452)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(8)
+
+        g1 = QGroupBox("一键接入")
+        g1v = QVBoxLayout(g1)
+        g1v.setSpacing(6)
+
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        for i, p in enumerate(PRESETS):
+            btn = QPushButton(f"{p['name']}  {p['addr']}")
+            btn.setObjectName("Preset")
+            btn.setToolTip(p["note"])
+            btn.clicked.connect(lambda _=False, item=p: self.use_preset(item))
+            grid.addWidget(btn, i // 2, i % 2)
+        g1v.addLayout(grid)
+
+        det_row = QHBoxLayout()
+        self.btn_detect = QPushButton("自动检测本机代理")
+        self.btn_detect.setObjectName("Primary")
+        self.btn_detect.clicked.connect(self.detect_proxies)
+        self.lab_detect = QLabel("点一下，自动扫 v2rayN / Clash / Burp 常见端口")
+        self.lab_detect.setStyleSheet("color:#6F7A8D;font-size:11px;")
+        det_row.addWidget(self.btn_detect)
+        det_row.addWidget(self.lab_detect, 1)
+        g1v.addLayout(det_row)
+
+        self.list_detect = QListWidget()
+        self.list_detect.setMinimumHeight(72)
+        self.list_detect.setMaximumHeight(92)
+        self.list_detect.itemClicked.connect(self._on_detect_clicked)
+        g1v.addWidget(self.list_detect)
+        self._detect_placeholder("检测结果会显示在这里")
+        lv.addWidget(g1)
+
+        g2 = QGroupBox("手动配置")
+        g2v = QVBoxLayout(g2)
+        g2v.setSpacing(6)
+
+        r1 = QHBoxLayout()
+        r1.addWidget(QLabel("使用方式"))
+        self.cb_mode = QComboBox()
+        for key in ("system", "direct", "custom"):
+            self.cb_mode.addItem(MODE_LABELS[key], key)
+        self.cb_mode.currentIndexChanged.connect(self._mode_changed)
+        r1.addWidget(self.cb_mode, 2)
+        r1.addWidget(QLabel("协议"))
+        self.cb_proto = QComboBox()
+        self.cb_proto.addItems(["http", "https", "socks5"])
+        self.cb_proto.currentTextChanged.connect(self.refresh_chips)
+        r1.addWidget(self.cb_proto, 1)
+        g2v.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        r2.addWidget(QLabel("代理地址"))
+        self.le_addr = QLineEdit()
+        self.le_addr.setPlaceholderText("127.0.0.1:10808")
+        self.le_addr.textChanged.connect(self._on_addr_changed)
+        r2.addWidget(self.le_addr, 3)
+        r2.addWidget(QLabel("账号"))
+        self.le_user = QLineEdit()
+        self.le_user.setPlaceholderText("可空")
+        r2.addWidget(self.le_user, 1)
+        r2.addWidget(QLabel("密码"))
+        self.le_pwd = QLineEdit()
+        self.le_pwd.setEchoMode(QLineEdit.Password)
+        self.le_pwd.setPlaceholderText("可空")
+        r2.addWidget(self.le_pwd, 1)
+        g2v.addLayout(r2)
+
+        r3 = QHBoxLayout()
+        r3.addWidget(QLabel("追加白名单"))
+        self.le_bypass = QLineEdit()
+        self.le_bypass.setPlaceholderText("额外域名/IP，可空，如 *.qiyuanxuetang.net")
+        r3.addWidget(self.le_bypass, 1)
+        g2v.addLayout(r3)
+
+        r4 = QHBoxLayout()
+        self.chk_insecure = QCheckBox("忽略证书校验")
+        r4.addWidget(self.chk_insecure)
+        r4.addStretch()
+        self.btn_save = QPushButton("保存配置")
+        self.btn_save.setObjectName("Primary")
+        self.btn_save.clicked.connect(self.save_custom)
+        r4.addWidget(self.btn_save)
+        g2v.addLayout(r4)
+        lv.addWidget(g2)
+        lv.addStretch()
+
+        body.addWidget(left)
+
+        # ---------- 右列 ----------
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(8)
+
+        g3 = QGroupBox("连通验证（真实验证代理是否生效）")
+        g3v = QVBoxLayout(g3)
+        g3v.setSpacing(6)
+
+        rr = QHBoxLayout()
+        rr.addWidget(QLabel("海外"))
+        self.le_overseas = QLineEdit(DEFAULT_OVERSEAS)
+        rr.addWidget(self.le_overseas, 2)
+        rr.addWidget(QLabel("国内"))
+        self.le_domestic = QLineEdit(DEFAULT_DOMESTIC)
+        rr.addWidget(self.le_domestic, 2)
+        self.btn_verify = QPushButton("开始验证")
+        self.btn_verify.setObjectName("Primary")
+        self.btn_verify.clicked.connect(self.run_verify)
+        rr.addWidget(self.btn_verify)
+        g3v.addLayout(rr)
+
+        self.grid_res = QGridLayout()
+        self.grid_res.setHorizontalSpacing(12)
+        self.grid_res.setVerticalSpacing(6)
+        self.lab_direct_ip = QLabel("—")
+        self.lab_proxy_ip = QLabel("—")
+        self.lab_overseas = QLabel("—")
+        self.lab_domestic = QLabel("—")
+        for lab in (self.lab_direct_ip, self.lab_proxy_ip, self.lab_overseas, self.lab_domestic):
+            lab.setObjectName("Value")
+        rows = [("直连出口 IP", self.lab_direct_ip), ("代理出口 IP", self.lab_proxy_ip),
+                ("海外站点", self.lab_overseas), ("国内站点", self.lab_domestic)]
+        for i, (name, lab) in enumerate(rows):
+            name_lab = QLabel(name)
+            name_lab.setObjectName("FieldName")
+            name_lab.setFixedWidth(80)
+            self.grid_res.addWidget(name_lab, i, 0)
+            self.grid_res.addWidget(lab, i, 1)
+        g3v.addLayout(self.grid_res)
+
+        self.lab_verdict = QLabel("点「开始验证」：比对直连与代理出口 IP，海外站点能否打开一目了然。")
+        self.lab_verdict.setObjectName("Verdict")
+        self.lab_verdict.setWordWrap(True)
+        self.lab_verdict.setMinimumHeight(52)
+        g3v.addWidget(self.lab_verdict)
+        rv.addWidget(g3)
+
+        g4 = QGroupBox("系统代理 / 本地 HTTP 桥")
+        g4v = QVBoxLayout(g4)
+        g4v.setSpacing(6)
+        self.lab_sys_detail = QLabel("—")
+        self.lab_sys_detail.setObjectName("Value")
+        self.lab_sys_detail.setWordWrap(True)
+        g4v.addWidget(self.lab_sys_detail)
+
+        br = QHBoxLayout()
+        self.btn_bridge_start = QPushButton("启动本地桥")
+        self.btn_bridge_start.clicked.connect(self.start_bridge)
+        self.btn_bridge_stop = QPushButton("停止本地桥")
+        self.btn_bridge_stop.clicked.connect(self.stop_bridge)
+        br.addWidget(self.btn_bridge_start)
+        br.addWidget(self.btn_bridge_stop)
+        tip = QLabel("系统代理只支持 HTTP；上游是 SOCKS5 时，先启动桥再应用。")
+        tip.setStyleSheet("color:#6F7A8D;font-size:11px;")
+        br.addWidget(tip, 1)
+        g4v.addLayout(br)
+
+        btns = QHBoxLayout()
+        self.btn_apply = QPushButton("应用到系统代理")
+        self.btn_apply.setObjectName("Primary")
+        self.btn_apply.clicked.connect(self.apply_proxy)
+        self.btn_disable = QPushButton("关闭系统代理")
+        self.btn_disable.clicked.connect(self.disable_proxy)
+        self.btn_restore = QPushButton("恢复上次")
+        self.btn_restore.clicked.connect(self.restore_backup)
+        self.btn_clear = QPushButton("一键清空")
+        self.btn_clear.clicked.connect(self.clear_proxy)
+        for b in (self.btn_apply, self.btn_disable, self.btn_restore, self.btn_clear):
+            btns.addWidget(b)
+        btns.addStretch()
+        g4v.addLayout(btns)
+        rv.addWidget(g4)
+
+        g5 = QGroupBox("日志")
+        g5v = QVBoxLayout(g5)
+        g5v.setSpacing(4)
+        self.log_view = QTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMinimumHeight(80)
+        g5v.addWidget(self.log_view)
+        lr = QHBoxLayout()
+        lr.addStretch()
+        btn_copy = QPushButton("复制日志")
+        btn_copy.clicked.connect(self._copy_log)
+        lr.addWidget(btn_copy)
+        g5v.addLayout(lr)
+        rv.addWidget(g5, 1)
+
+        body.addWidget(right, 1)
+
+    # ==================== 配置 ====================
+    def _load_from_config(self):
+        cfg = load_config()
+        p = cfg.get("global_custom_proxy", {})
+        idx = self.cb_mode.findData(p.get("mode", "system"))
+        self.cb_mode.setCurrentIndex(max(0, idx))
+        proto = p.get("proto", "http")
+        self.cb_proto.setCurrentText(proto if proto in ("http", "https", "socks5") else "http")
+        self.le_addr.setText(p.get("addr", ""))
+        self.le_user.setText(p.get("user", ""))
+        self.le_pwd.setText(p.get("pwd", ""))
+        self.le_bypass.setText(p.get("bypass", ""))
+        self.chk_insecure.setChecked(bool(p.get("insecure", False)))
+        verify = cfg.get("verify_targets") or {}
+        self.le_overseas.setText(verify.get("overseas") or DEFAULT_OVERSEAS)
+        self.le_domestic.setText(verify.get("domestic") or DEFAULT_DOMESTIC)
+        self._mode_changed()
+
+    def current_policy(self) -> dict:
+        return {
+            "mode": self.cb_mode.currentData() or "system",
+            "proto": self.cb_proto.currentText(),
+            "addr": self.le_addr.text().strip(),
+            "user": self.le_user.text().strip(),
+            "pwd": self.le_pwd.text().strip(),
+            "bypass": self.le_bypass.text().strip(),
+            "insecure": self.chk_insecure.isChecked(),
+        }
+
+    def _on_addr_changed(self, *_):
+        self.refresh_chips()
+
+    def _mode_changed(self, *_):
+        custom = (self.cb_mode.currentData() == "custom")
+        for w in (self.cb_proto, self.le_addr, self.le_user, self.le_pwd, self.le_bypass):
+            w.setEnabled(custom)
+        self.refresh_chips()
+
+    # ==================== 状态 ====================
+    def refresh_chips(self, *_):
+        pol = self.current_policy()
+        color = "#7A9BFF" if pol["mode"] == "custom" else "#6F7A8D"
+        self.chip_mode.set_state(policy_summary(pol), color)
+
+    def refresh_system_status(self):
+        info = read_system_proxy()
+        text = system_proxy_text()
+        self.chip_sys.set_state(text, "#5BD08B" if info["enable"] else "#6F7A8D")
+        self.lab_sys_detail.setText(f"当前系统代理：{text}")
+        self.refresh_chips()
+
+    def refresh_bridge_state(self):
+        b = shared_bridge()
+        self._bridge = b
+        if b and b.running:
+            up = b.upstream
+            self.chip_bridge.set_state(f"127.0.0.1:{b.port} 运行中", "#5BD08B")
+            self.lab_sys_detail.setToolTip(
+                f"桥：{up.get('proto')} {up.get('host')}:{up.get('port')} → HTTP 127.0.0.1:{b.port}")
+        else:
+            self.chip_bridge.set_state("未启动", "#6F7A8D")
+        self.btn_bridge_start.setEnabled(not (b and b.running))
+        self.btn_bridge_stop.setEnabled(bool(b and b.running))
+
+    # ==================== 一键接入 ====================
+    def _detect_placeholder(self, text: str):
+        self.list_detect.clear()
+        item = QListWidgetItem(text)
+        item.setForeground(QColor("#5F6879"))
+        item.setData(Qt.UserRole, None)
+        self.list_detect.addItem(item)
+
+    def use_preset(self, preset: dict):
+        self.cb_mode.setCurrentIndex(max(0, self.cb_mode.findData("custom")))
+        self.cb_proto.setCurrentText(preset["proto"])
+        self.le_addr.setText(preset["addr"])
+        self.chip_test.set_state("待验证", "#E0A33E")
+        log(f"已填入预设：{preset['name']} → {preset['proto']}://{preset['addr']}", "info")
+
+    def detect_proxies(self):
+        target = self.le_overseas.text().strip()
+        if not target.startswith(("http://", "https://")):
+            target = DEFAULT_OVERSEAS
+        self.btn_detect.setEnabled(False)
+        self.btn_detect.setText("检测中…")
+        self.lab_detect.setText("正在扫描 " + ", ".join(str(p) for p in CANDIDATE_PORTS))
+        self._detect_placeholder("检测中…")
+        self._detect_thread = DetectThread(target, 4.0)
+        self._detect_thread.sig_done.connect(self.on_detect_done)
+        self._detect_thread.start()
+
+    def on_detect_done(self, results: list, err: str):
+        self.btn_detect.setEnabled(True)
+        self.btn_detect.setText("自动检测本机代理")
+        self.list_detect.clear()
+        if err:
+            self.lab_detect.setText(f"检测失败：{err}")
+            log(f"自动检测失败：{err}", "error")
+            return
+        usable = [r for r in results if r.get("ok")]
+        closed = [r for r in results if not r.get("ok") and "py" not in (r.get("detail") or "").lower()]
+        for r in results:
+            mark = "✔" if r.get("ok") else "✘"
+            proto = "SOCKS5" if r["proto"].startswith("socks") else "HTTP"
+            text = f"{mark} {proto} 127.0.0.1:{r['port']}"
+            if r.get("ms"):
+                text += f" · {r['ms']}ms"
+            if r.get("exit_ip"):
+                text += f" · 出口 {r['exit_ip']}"
+            if not r.get("ok"):
+                text += f" · {r.get('detail') or '不可用'}"
+            item = QListWidgetItem(text)
+            item.setData(Qt.UserRole, r)
+            item.setForeground(QColor("#5BD08B" if r.get("ok") else "#7C879B"))
+            self.list_detect.addItem(item)
+
+        if usable:
+            best = usable[0]
+            self.lab_detect.setText(f"发现 {len(usable)} 个可用代理，点列表即可填入")
+            log(f"自动检测完成：{len(usable)} 个可用，最佳 {best['proto']} {best['port']} "
+                f"{best.get('ms')}ms 出口 {best.get('exit_ip') or '未知'}", "ok")
+            self.chip_test.set_state(f"可用 {best['proto']} {best['port']}", "#5BD08B")
+        else:
+            self.lab_detect.setText("没找到可用代理：先启动 v2rayN / Clash 并选好节点")
+            log("自动检测完成：没有可用代理（代理软件没启动 / 节点没选 / 端口不对）", "warn")
+            self.chip_test.set_state("未找到可用代理", "#FF6B6B")
+            if not results:
+                self._detect_placeholder("没扫到任何代理端口")
+
+    def _on_detect_clicked(self, item: QListWidgetItem):
+        r = item.data(Qt.UserRole) or {}
+        if not r:
+            return
+        if not r.get("ok"):
+            QMessageBox.warning(self, "不可用", "这个端口没通过验证，换一个或先启动代理软件。")
+            return
+        self.cb_mode.setCurrentIndex(max(0, self.cb_mode.findData("custom")))
+        self.cb_proto.setCurrentText("socks5" if r["proto"].startswith("socks") else "http")
+        self.le_addr.setText(f"127.0.0.1:{r['port']}")
+        log(f"已选用检测到的代理：{r['proto']} 127.0.0.1:{r['port']}", "ok")
+
+    # ==================== 验证 ====================
+    def run_verify(self):
+        pol = self.current_policy()
+        if pol["mode"] == "custom":
+            if not pol["addr"]:
+                QMessageBox.warning(self, "提示", "自定义代理请先填写地址，或点上方预设 / 自动检测")
+                return
+            try:
+                addr_url(pol)
+            except Exception as e:
+                QMessageBox.warning(self, "地址有问题", str(e))
+                return
+        overseas = self.le_overseas.text().strip()
+        domestic = self.le_domestic.text().strip()
+        self.btn_verify.setEnabled(False)
+        self.btn_verify.setText("验证中…")
+        self.chip_test.set_state("验证中…", "#E0A33E")
+        self.lab_verdict.setText("正在建立连接、比对出口 IP…")
+        log(f"开始验证：{policy_summary(pol)} → 海外 {overseas} / 国内 {domestic}", "info")
+        self._verify_thread = VerifyThread(pol, overseas, domestic, 8.0)
+        self._verify_thread.sig_done.connect(self.on_verify_done)
+        self._verify_thread.start()
+
+    def on_verify_done(self, res: dict):
+        self.btn_verify.setEnabled(True)
+        self.btn_verify.setText("开始验证")
+        self._last_verify = res
+        self.lab_direct_ip.setText(res.get("direct_ip") or "获取失败")
+        self.lab_proxy_ip.setText(res.get("proxy_ip") or ("直连（无代理）" if
+                                                          not (res.get("overseas") or {}).get("proxies") else "获取失败"))
+
+        ov = res.get("overseas") or {}
+        dm = res.get("domestic") or {}
+        for lab, data in ((self.lab_overseas, ov), (self.lab_domestic, dm)):
+            if data.get("ok"):
+                lab.setText(f"可达 HTTP {data.get('code')} / {data.get('ms')}ms")
+                lab.setStyleSheet("color:#5BD08B;font-weight:600;")
+            else:
+                lab.setText(f"不可达 [{data.get('stage')}] {data.get('detail') or ''}")
+                lab.setStyleSheet("color:#FF6B6B;font-weight:600;")
+
+        level = res.get("level", "error")
+        color = LEVEL_COLORS.get(level, "#9AA6BA")
+        verdict = res.get("verdict", "")
+        if res.get("ok"):
+            verdict = "✔ " + verdict
+            if (res.get("domestic") or {}).get("ok") is False:
+                verdict += "（注意：国内站点没通，可能上游代理规则把国内流量也代理了）"
+        else:
+            verdict = "✘ " + verdict
+        self.lab_verdict.setText(verdict)
+        self.lab_verdict.setStyleSheet(
+            f"QLabel#Verdict{{background:#10141C;border:1px solid {color}66;"
+            f"border-left:3px solid {color};border-radius:10px;padding:8px 10px;"
+            f"color:{color};font-size:12px;}}"
+        )
+        self.chip_test.set_state("生效" if res.get("ok") else "未生效", color, verdict)
+        log(f"验证结果：{verdict}", level)
+        if ov.get("exit_ip"):
+            log(f"海外探测出口：{ov['exit_ip']}", "info")
+        self.refresh_system_status()
+
+    # ==================== 本地桥 ====================
+    def _bridge_upstream(self) -> dict:
+        pol = self.current_policy()
+        p = parse_addr(pol["addr"], pol["proto"], pol["user"], pol["pwd"])
+        return {"proto": p["proto"], "host": p["host"], "port": p["port"],
+                "user": p["user"], "pwd": p["pwd"]}
+
+    def ensure_bridge(self) -> tuple[bool, str]:
+        b = shared_bridge()
+        if b and b.running:
+            self._bridge = b
+            return True, f"桥已在 127.0.0.1:{b.port} 运行"
+        up = self._bridge_upstream()
+        if not up["host"] or not up["port"]:
+            return False, "先填代理地址（如 127.0.0.1:10808）"
+        self._bridge = get_shared_bridge(up)
+        ok, msg = self._bridge.start()
+        self.refresh_bridge_state()
+        log(msg, "ok" if ok else "error")
+        return ok, msg
+
+    def start_bridge(self):
+        if self.cb_mode.currentData() != "custom":
+            QMessageBox.warning(self, "提示", "先把使用方式切成「自定义代理」，并填好地址")
+            return
+        ok, msg = self.ensure_bridge()
+        if not ok:
+            QMessageBox.critical(self, "启动失败", msg)
+        else:
+            self.chip_bridge.set_state(f"127.0.0.1:{self._bridge.port} 运行中", "#5BD08B")
+
+    def stop_bridge(self):
+        b = shared_bridge()
+        if not b:
+            return
+        b.stop()
+        log("本地 HTTP 桥已停止", "info")
+        self.refresh_bridge_state()
+
+    # ==================== 系统代理 ====================
+    def save_custom(self):
+        cfg = load_config()
+        pol = self.current_policy()
+        cfg["global_custom_proxy"] = pol
+        cfg["verify_targets"] = {
+            "overseas": self.le_overseas.text().strip() or DEFAULT_OVERSEAS,
+            "domestic": self.le_domestic.text().strip() or DEFAULT_DOMESTIC,
+        }
+        if save_config(cfg):
+            log(f"配置已保存：{policy_summary(pol)}", "ok")
+            self.chip_test.set_state("配置已保存", "#5BD08B")
+        else:
+            log("配置保存失败（config.json 不可写）", "error")
+            QMessageBox.critical(self, "失败", "config.json 写入失败")
+
+    def _save_backup(self, backup: dict):
+        cfg = load_config()
+        cfg["sys_proxy_backup"] = backup
+        save_config(cfg)
+        log(f"已备份原系统代理：enable={backup.get('enable')} server={backup.get('raw') or '空'}", "info")
+
+    def apply_proxy(self):
+        pol = self.current_policy()
+        bridge_port = None
+        if pol["mode"] == "custom" and pol["proto"].startswith("socks"):
+            ok, msg = self.ensure_bridge()
+            if not ok:
+                QMessageBox.critical(self, "无法应用", msg + "\n（SOCKS5 需要先经本地桥才能写进系统代理）")
+                return
+            bridge_port = self._bridge.port
+        ok, msg = apply_policy_to_system(pol, save_backup_cb=self._save_backup,
+                                         bridge_port=bridge_port)
+        if ok:
+            log(f"已应用到系统代理：{msg}", "ok")
+            QMessageBox.information(self, "已应用", msg)
+        else:
+            log(f"应用失败：{msg}", "error")
+            QMessageBox.critical(self, "失败", msg)
+        self.refresh_system_status()
+        self.refresh_bridge_state()
+
+    def disable_proxy(self):
+        backup = read_system_proxy()
+        self._save_backup({"enable": backup["enable"], "raw": backup["raw"], "bypass": backup["bypass"]})
+        ok, msg = disable_windows_proxy()
+        if ok:
+            log("系统代理已关闭（直连）", "ok")
+            QMessageBox.information(self, "完成", "系统代理已关闭")
+        else:
+            log(f"关闭失败：{msg}", "error")
+        self.refresh_system_status()
+
+    def restore_backup(self):
+        backup = load_config().get("sys_proxy_backup") or {}
+        if not backup:
+            QMessageBox.warning(self, "提示", "没有备份记录")
+            return
+        ok, msg = restore_system_proxy(backup)
+        if ok:
+            log("已恢复上次系统代理", "ok")
+            QMessageBox.information(self, "完成", "已恢复上次系统代理")
+        else:
+            log(f"恢复失败：{msg}", "error")
+        self.refresh_system_status()
+
+    def clear_proxy(self):
+        backup = read_system_proxy()
+        self._save_backup({"enable": backup["enable"], "raw": backup["raw"], "bypass": backup["bypass"]})
+        ok, msg = clear_windows_proxy()
+        if ok:
+            log("系统代理已清空（注册表 ProxyServer / Override 置空）", "ok")
+        else:
+            log(f"清空失败：{msg}", "error")
+        self.refresh_system_status()
+
+    # ==================== 日志 ====================
+    def _append_log(self, level: str, text: str):
+        color = LEVEL_COLORS.get(level, "#9AA6BA")
+        ts = QDateTime.currentDateTime().toString("HH:mm:ss")
+        self.log_view.append(
+            f'<span style="color:#5A6478">[{ts}]</span> '
+            f'<span style="color:{color}">{text}</span>'
+        )
+        self.log_view.moveCursor(QTextCursor.End)
+        if self.log_view.document().blockCount() > 400:
+            cur = self.log_view.textCursor()
+            cur.movePosition(QTextCursor.Start)
+            cur.select(QTextCursor.BlockUnderCursor)
+            cur.removeSelectedText()
+
+    def _copy_log(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(self.log_view.toPlainText())
+        log("日志已复制到剪贴板", "info")
