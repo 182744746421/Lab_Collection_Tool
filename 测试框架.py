@@ -1,8 +1,9 @@
 from __future__ import annotations
 import sys
+import ctypes
+import os
 from PySide6.QtCore import Property, QEasingCurve, QPropertyAnimation, Qt, QSize
 from PySide6.QtGui import QFont, QIcon
-from PySide6.QtWidgets import QStackedWidget
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -12,29 +13,46 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QToolButton,
-    QSizePolicy, QStackedWidget
+    QSizePolicy,
+    QMessageBox, QStackedWidget
 )
 from page_menu import PageMenu
 from page_proxy import PageProxy
 from page_setting import PageSetting
-import os
 
 SIDEBAR_COLLAPSED = 32
 SIDEBAR_EXPANDED = 60
 ANIM_MS = 180
 ICON_SIZE = QSize(24, 24)
-BTN_HEIGHT = 70#三个侧边按钮高度
+BTN_HEIGHT = 70
 
-# # 占位卡片样式（顶栏、内容卡片用，保留圆角）
-# CARD_QSS = (
-#     "QFrame#cards { background: #171B23; border: 1px solid #1F2531; border-radius : 12px; }"
-#     "QFrame#cards:hover { border: 1px solid #6C8CFF; }"
-# )
+
+def is_admin() -> bool:
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def elevate():
+    script_path = os.path.realpath(__file__)
+    exe_path = sys.executable
+    # 直接传脚本路径，不再拼接argv[1:]，规避参数错乱
+    ret = ctypes.windll.shell32.ShellExecuteW(
+        None,
+        "runas",
+        exe_path,
+        f'"{script_path}"',
+        os.path.dirname(script_path),
+        1
+    )
+    if ret <= 32:
+        QMessageBox.critical(None, "权限失败", "获取管理员授权失败，请手动以管理员权限启动程序！")
+        sys.exit(1)
+    sys.exit(0)
+
 
 class Sidebar(QFrame):
-    """会悬停伸缩的侧栏：平时 32，鼠标进来变 60，出去再收回。
-     按钮在侧边栏可用区域内水平居中
-     """
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("cards")
@@ -57,7 +75,7 @@ class Sidebar(QFrame):
         self.setFixedWidth(SIDEBAR_COLLAPSED)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0,0,0,0)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(100)
 
         self.lab1 = QLabel("侧")
@@ -89,7 +107,6 @@ class Sidebar(QFrame):
         self.btn_proxy = create_btn(icon_path=icon_server, text="代理")
         self.btn_setting = create_btn(icon_path=icon_setting, text="设置")
 
-        # 嵌套水平布局实现【侧边栏内水平居中】
         for btn in [self.btn_menu, self.btn_proxy, self.btn_setting]:
             h = QHBoxLayout()
             h.addStretch(1)
@@ -97,7 +114,7 @@ class Sidebar(QFrame):
             h.addStretch(1)
             layout.addLayout(h)
 
-        layout.insertStretch(0,1)
+        layout.insertStretch(0, 1)
         layout.addStretch(1)
 
         self.btn_menu.hide()
@@ -150,64 +167,52 @@ class Sidebar(QFrame):
         super().leaveEvent(event)
         self.set_expanded(False)
 
-# def box(text: str = "", height: int | None = None) -> QWidget:
-#     """造一个占位方块，方便看清布局占了多少地方。"""
-#     frame = QFrame()
-#     frame.setObjectName("cards")
-#     frame.setStyleSheet(CARD_QSS)
-#     layout = QVBoxLayout(frame)
-#     label = QLabel(text)
-#     label.setFont(QFont("Microsoft YaHei UI", 11))
-#     label.setStyleSheet("color: #8B93A7;background: transparent; border: none;")
-#     label.setAlignment(Qt.AlignCenter)
-#     layout.addWidget(label)
-#     if height is not None:
-#         frame.setFixedHeight(height)
-#     return frame
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
+        if not is_admin():
+            elevate()
+
         self.setWindowTitle("靶场工具")
         self.resize(1180, 720)
 
         root = QWidget()
         root.setObjectName("root")
-        root.setStyleSheet("QWidget#root{background: #0E1014;}")
-        self.setCentralWidget(root)
+        root.setStyleSheet("QWidget#root{background:#11141a;}")
 
-        row = QHBoxLayout(root)
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(0)
+        main_layout = QHBoxLayout(root)
+        main_layout.setContentsMargins(0,0,0,0)
+        main_layout.setSpacing(0)
 
-        sidebar = Sidebar()
-        row.addWidget(sidebar)
+        self.sidebar = Sidebar()
+        self.stack = QStackedWidget()
 
-        right = QWidget()
-        column = QVBoxLayout(right)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-
-        # ==========插入开始==========
-        self.stacked = QStackedWidget()
         self.page_menu = PageMenu()
         self.page_proxy = PageProxy()
         self.page_setting = PageSetting()
-        self.stacked.addWidget(self.page_menu)
-        self.stacked.addWidget(self.page_proxy)
-        self.stacked.addWidget(self.page_setting)
-        column.addWidget(self.stacked)
-        row.addWidget(right, stretch=1)
 
-        # 按钮切换绑定
-        sidebar.btn_menu.clicked.connect(lambda: self.stacked.setCurrentIndex(0))
-        sidebar.btn_proxy.clicked.connect(lambda: self.stacked.setCurrentIndex(1))
-        sidebar.btn_setting.clicked.connect(lambda: self.stacked.setCurrentIndex(2))
-        # ==========插入结束==========
+        self.stack.addWidget(self.page_menu)
+        self.stack.addWidget(self.page_proxy)
+        self.stack.addWidget(self.page_setting)
+
+        self.sidebar.btn_menu.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        self.sidebar.btn_proxy.clicked.connect(lambda: self.stack.setCurrentIndex(1))
+        self.sidebar.btn_setting.clicked.connect(lambda: self.stack.setCurrentIndex(2))
+
+        main_layout.addWidget(self.sidebar)
+        main_layout.addWidget(self.stack)
+
+        self.setCentralWidget(root)
 
 
-if __name__ == "__main__":
+def run() -> int:
+    """入口：main.py 和直接运行本文件都走这里"""
     app = QApplication(sys.argv)
     win = MainWindow()
     win.show()
-    sys.exit(app.exec())
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(run())
