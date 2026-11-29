@@ -206,9 +206,30 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
     # ------------------------------------------------------------
+    # 单实例：被第二个进程唤醒时，把已有窗口叫到前台
+    # ------------------------------------------------------------
+    def bring_to_front(self) -> None:
+        try:
+            if self.isMinimized():
+                self.showNormal()
+            else:
+                self.show()
+            self.raise_()
+            self.activateWindow()
+            self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------
     # 退出收尾：本工具开出去的代理一律收掉，不留残留
     # ------------------------------------------------------------
     def closeEvent(self, event) -> None:
+        try:
+            si = getattr(self, "_single_instance", None)
+            if si is not None:
+                si.stop()
+        except Exception:
+            pass
         try:
             self._shutdown_proxies()
         except Exception:
@@ -266,9 +287,36 @@ class MainWindow(QMainWindow):
 
 
 def run() -> int:
-    """入口：main.py 和直接运行本文件都走这里"""
+    """入口：main.py 和直接运行本文件都走这里
+
+    同一时间只允许一个实例：
+    - 已有实例在跑 -> 通知它把窗口叫到前台，本进程直接退出（返回 0）
+    - 没有实例 -> 自己占住本地管道，正常开窗
+    """
     app = QApplication(sys.argv)
+
+    try:
+        from single_instance import SingleInstance, activate_existing
+    except Exception:                       # 缺文件不影响启动
+        SingleInstance = None
+        activate_existing = None
+
+    if activate_existing is not None and activate_existing():
+        return 0
+
     win = MainWindow()
+
+    if SingleInstance is not None:
+        si = SingleInstance(on_activate=win.bring_to_front)
+        if si.start():
+            win._single_instance = si    # 挂在窗口上，避免被回收
+        else:
+            try:
+                from core.logbus import log
+                log("单实例管道创建失败，本次不做互斥", "warn")
+            except Exception:
+                pass
+
     win.show()
     return app.exec()
 
