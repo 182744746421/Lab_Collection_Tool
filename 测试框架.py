@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from page_menu import PageMenu
 from page_proxy import PageProxy
 from page_setting import PageSetting
+import os
 
 SIDEBAR_COLLAPSED = 32
 SIDEBAR_EXPANDED = 60
@@ -78,9 +79,15 @@ class Sidebar(QFrame):
             btn.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             return btn
 
-        self.btn_menu = create_btn(r"G:\the location of software\build\ico\menu_icon.png", "菜单")
-        self.btn_proxy = create_btn(r"G:\the location of software\build\ico\server_icon.png", "代理")
-        self.btn_setting = create_btn(r"G:\the location of software\build\ico\setting_icon.png", "设置")
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+
+        icon_menu = os.path.join(base_dir, "png", "menu_icon.png")
+        icon_server = os.path.join(base_dir, "png", "server_icon.png")
+        icon_setting = os.path.join(base_dir, "png", "setting_icon.png")
+
+        self.btn_menu = create_btn(icon_path=icon_menu, text="菜单")
+        self.btn_proxy = create_btn(icon_path=icon_server, text="代理")
+        self.btn_setting = create_btn(icon_path=icon_setting, text="设置")
 
         # 嵌套水平布局实现【侧边栏内水平居中】
         for btn in [self.btn_menu, self.btn_proxy, self.btn_setting]:
