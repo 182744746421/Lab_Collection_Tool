@@ -205,6 +205,65 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(root)
 
+    # ------------------------------------------------------------
+    # 退出收尾：本工具开出去的代理一律收掉，不留残留
+    # ------------------------------------------------------------
+    def closeEvent(self, event) -> None:
+        try:
+            self._shutdown_proxies()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    def _shutdown_proxies(self) -> None:
+        import re
+
+        try:
+            from core.bridge import shared_bridge
+            from core.config import load_config
+            from core.logbus import log
+            from core.proxy import (disable_windows_proxy, read_system_proxy,
+                                    restore_system_proxy)
+        except Exception:
+            return
+
+        # 1) 系统代理如果还指着我们起的本地桥，就还原/关闭
+        try:
+            info = read_system_proxy()
+            ports = {int(m) for m in re.findall(r"127\.0\.0\.1:(\d{2,5})",
+                                                f"{info.get('raw') or ''} {info.get('http') or ''} "
+                                                f"{info.get('https') or ''}")}
+            ours = {p for p in ports if 15800 <= p <= 15900}
+            b = shared_bridge()
+            if b is not None and getattr(b, "port", None):
+                ours.add(int(b.port))
+            if info.get("enable") and ours:
+                backup = (load_config() or {}).get("sys_proxy_backup") or {}
+                ok, msg = (restore_system_proxy(backup) if backup
+                           else disable_windows_proxy())
+                log(f"退出：系统代理已{'恢复原设置' if ok and backup else '关闭'}"
+                    f"{'' if ok else '（失败：' + msg + '）'}", "ok" if ok else "error")
+            elif info.get("enable") and info.get("raw") in ("", None):
+                pass
+        except Exception:
+            pass
+
+        # 2) 停本地 HTTP 桥
+        try:
+            b = shared_bridge()
+            if b is not None and getattr(b, "running", False):
+                b.stop()
+                log("退出：本地 HTTP 桥已停止", "info")
+        except Exception:
+            pass
+
+        # 3) 停「使用指南」网页服务
+        try:
+            import guide_site
+            guide_site.stop_server()
+        except Exception:
+            pass
+
 
 def run() -> int:
     """入口：main.py 和直接运行本文件都走这里"""
