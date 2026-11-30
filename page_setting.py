@@ -287,12 +287,6 @@ class PageSetting(QWidget):
         irow.addWidget(self.btn_bg_clear)
         irow.addWidget(self.lab_bg_img, 1)
         v.addLayout(irow)
-
-        self.lab_theme_note = QLabel("提示：主题和背景都是点一下就生效，不用重启；照片模式下卡片会半透明，"
-                                     "照片从边距透出来。")
-        self.lab_theme_note.setObjectName("RowDesc")
-        self.lab_theme_note.setWordWrap(True)
-        v.addWidget(self.lab_theme_note)
         return g
 
     # ---------------------------------------------------------------- 配置与数据
