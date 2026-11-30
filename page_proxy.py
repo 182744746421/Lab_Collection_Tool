@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
     QSizePolicy, QListWidget, QListWidgetItem, QGridLayout,
 )
 
-from core.bridge import get_shared_bridge, shared_bridge
+from core.bridge import get_shared_bridge, shared_bridge, HttpProxyBridge
 from core.config import load_config, save_config
 from core.logbus import bus, log
 try:                                    # 使用指南网页，缺文件不影响主程序
@@ -456,6 +456,14 @@ class PageProxy(QWidget):
         return [k for k in ("http", "https", "ftp", "socks")
                 if k in self.chk_proto and self.chk_proto[k].isChecked()]
 
+    def _verify_timeout(self) -> float:
+        """验证超时取「设置」里的值，默认 8 秒"""
+        try:
+            from core import settings as _S
+            return float(_S.get_settings().get("timeout", 8) or 8)
+        except Exception:
+            return 8.0
+
     def current_policy(self) -> dict:
         return {
             "mode": self.cb_mode.currentData() or "system",
@@ -599,7 +607,7 @@ class PageProxy(QWidget):
         self.chip_test.set_state("验证中…", "#E0A33E")
         self.lab_verdict.setText("正在建立连接、比对出口 IP…")
         log(f"开始验证：{policy_summary(pol)} → 海外 {overseas} / 国内 {domestic}", "info")
-        self._verify_thread = VerifyThread(pol, overseas, domestic, 8.0)
+        self._verify_thread = VerifyThread(pol, overseas, domestic, self._verify_timeout())
         self._verify_thread.sig_done.connect(self.on_verify_done)
         self._verify_thread.start()
 

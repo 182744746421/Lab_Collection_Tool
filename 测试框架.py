@@ -90,7 +90,13 @@ class Sidebar(QFrame):
         def create_btn(icon_path: str, text: str):
             btn = QToolButton()
             btn.setText(text)
-            btn.setIcon(QIcon(icon_path))
+            try:
+                from core.theme import current_mode
+                from core.widgets import tinted_icon
+                btn.setIcon(tinted_icon(icon_path) if current_mode() == "light"
+                            else QIcon(icon_path))
+            except Exception:
+                btn.setIcon(QIcon(icon_path))
             btn.setIconSize(ICON_SIZE)
             btn.setFixedHeight(BTN_HEIGHT)
             btn.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
@@ -295,6 +301,19 @@ def run() -> int:
     """
     app = QApplication(sys.argv)
 
+    # ---- 外观：先装好主题钩子，再建任何窗口，这样代理页/菜单页的深色样式能整体换成浅色
+    settings = {}
+    try:
+        from core import settings as _S
+        from core import theme as _theme
+
+        _S.ensure_dirs()
+        settings = _S.get_settings()
+        _theme.install_recolor_hook()
+        _theme.apply_appearance(app, settings)
+    except Exception:
+        settings = {}
+
     try:
         from single_instance import SingleInstance, activate_existing
     except Exception:                       # 缺文件不影响启动
@@ -318,6 +337,26 @@ def run() -> int:
                 pass
 
     win.show()
+    if settings.get("start_min"):
+        win.showMinimized()
+
+    if settings.get("check_update"):
+        import threading
+
+        def _bg_check():
+            try:
+                from core import settings as _S
+                from core.logbus import log
+                info = _S.check_update(8.0)
+                if info.get("ok"):
+                    log(f"启动检查更新：远端最新 {info['sha']}（{info.get('date', '')[:10]}）", "info")
+                else:
+                    log(f"启动检查更新失败：{info.get('error')}", "warn")
+            except Exception:
+                pass
+
+        threading.Thread(target=_bg_check, daemon=True).start()
+
     return app.exec()
 
 

@@ -158,6 +158,7 @@ footer{color:#5E6B85;font-size:12px;text-align:center;padding:28px 0 0}
     <a href="#p5">⑤ 靶场和代理怎么联动</a>
     <a href="#p6">⑥ 报错对照表</a>
     <a href="#p7">⑦ 收尾规矩</a>
+    <a href="#p8">⑧ 设置页怎么用</a>
   </div>
 </nav>
 
@@ -299,6 +300,29 @@ netstat -ano | findstr :10808
       <li>换节点只动代理软件；本工具里一般不用改，除非端口变了。</li>
       <li>「一键清空」会清掉系统代理和本工具保存的自定义策略，慎用。</li>
     </ul>
+  </div>
+  <div class="card" id="p8">
+    <h2><span class="n">8</span>设置页怎么用</h2>
+    <ul>
+      <li><b>开机自动启动</b>：往 <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code> 写一条
+        「LabCollectionTool」；源码模式用 <code>pythonw</code> 启动（不弹黑框），打包成 exe 后直接跑 exe。
+        关掉开关就会删掉这条，不留残渣。</li>
+      <li><b>启动时最小化</b>：开窗后直接最小化到任务栏，双击托盘/图标恢复。</li>
+      <li><b>启动时检查更新</b>：后台拉一次仓库最新提交，只在「日志」里写一行，不弹窗打扰。</li>
+      <li><b>验证超时</b>：代理页「开始验证」和靶场探测等多少秒。跨境链路慢就调到 15/20 秒，
+        国内直接 3～8 秒足够。</li>
+      <li><b>主题</b>：深色 / 浅色 / 跟随系统。浅色会把 <b>代理页、菜单页、侧栏</b> 一起换色，
+        保存后点「重启程序」最干净。</li>
+      <li><b>界面缩放 / 字号</b>：100～200% 整体倍率，拖滑块即时预览。</li>
+      <li><b>配置与数据</b>：配置文件就是程序目录下的 <code>config.json</code>；「导出」存一份备份，
+        「导入」会<b>覆盖</b>全部配置（代理策略 / 靶场列表 / 设置项），导入后建议重启。</li>
+      <li><b>清理缓存 / 清理日志</b>：只动 <code>cache</code> 和 <code>log</code> 两个目录，不碰配置。</li>
+      <li><b>检查更新</b>：这个仓库是私有的，GitHub API 匿名访问会 404，所以优先用本地
+        <code>git fetch</code> 比对 <code>origin/master</code>；没装 git 才退回 API。</li>
+      <li><b>反馈问题 / 使用指南 / 重启程序</b>：分别打开 GitHub Issues、本页、以及重启自身。</li>
+    </ul>
+    <div class="note">设置全部写进 <code>config.json</code> 的 <code>settings</code> 子键，
+      不会覆盖代理策略和靶场列表 —— 老版本那种「保存一次把代理配置清空」的坑已经修掉。</div>
   </div>
 
 </main>
