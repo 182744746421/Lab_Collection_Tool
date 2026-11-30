@@ -364,6 +364,16 @@ def run() -> int:
     """
     app = QApplication(sys.argv)
 
+    # ---- 窗口图标（左上角那个小图标 / 任务栏 / Alt+Tab 共用）
+    # 想换图标：替换 assets\app.ico 即可，代码不用动
+    try:
+        _base = os.path.dirname(os.path.abspath(__file__))
+        _ico = os.path.join(_base, "assets", "app.ico")
+        if os.path.isfile(_ico):
+            app.setWindowIcon(QIcon(_ico))
+    except Exception:
+        pass
+
     # ---- 提示框：全部换成圆角卡片样式（必须在任何弹窗出现之前装）
     try:
         from core import dialogs as _dialogs
