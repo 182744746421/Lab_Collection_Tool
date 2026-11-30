@@ -160,6 +160,15 @@ QPushButton#SecondaryButton {{
 QPushButton#SecondaryButton:hover {{ border-color: {c['accent2']}; }}
 QPushButton#SecondaryButton:disabled {{ color: {c['muted']}; }}
 QLabel#LabStatus {{ font-size: 13px; color: {c['muted']}; background: transparent; }}
+QLabel#EnvHint {{ font-size: 12px; color: {c['muted']}; background: transparent; }}
+QPushButton#EnvButton {{
+    font-size: 12px; font-weight: 600; color: {c['text']};
+    background: {c['field']}; border: 1px solid {c['border2']}; border-radius: 8px;
+    padding: 0 12px;
+}}
+QPushButton#EnvButton:hover {{ border-color: {c['accent2']}; color: {c['text']}; }}
+QPushButton#EnvButton:pressed {{ background: {c['card2']}; }}
+QPushButton#EnvButton:disabled {{ color: {c['muted']}; border-color: {c['border']}; }}
 """
 
 
@@ -629,6 +638,42 @@ class PageMenu(QWidget):
         self.lab_status.hide()
         lay.addWidget(self.lab_status)
 
+        # ---- 环境下载区（只在本地靶场显示）：没装 Docker/PHP 时给一键下载
+        self.env_box = QWidget()
+        env_lay = QVBoxLayout(self.env_box)
+        env_lay.setContentsMargins(0, 0, 0, 0)
+        env_lay.setSpacing(6)
+
+        self.env_hint = QLabel("")
+        self.env_hint.setObjectName("EnvHint")
+        self.env_hint.setWordWrap(True)
+        env_lay.addWidget(self.env_hint)
+
+        env_row = QHBoxLayout()
+        env_row.setSpacing(8)
+        self.btn_dl_docker = QPushButton("一键下载 Docker Desktop")
+        self.btn_dl_php = QPushButton("一键下载 phpStudy 面板")
+        self.btn_env_refresh = QPushButton("重新检测")
+        for b in (self.btn_dl_docker, self.btn_dl_php, self.btn_env_refresh):
+            b.setObjectName("EnvButton")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setFixedHeight(32)
+            env_row.addWidget(b)
+        env_row.addStretch()
+        env_lay.addLayout(env_row)
+
+        self.btn_dl_docker.clicked.connect(lambda: self._download_env("docker"))
+        self.btn_dl_php.clicked.connect(lambda: self._download_env("phpstudy"))
+        self.btn_env_refresh.clicked.connect(self._env_refresh_or_cancel)
+        self.env_box.hide()
+        lay.addWidget(self.env_box)
+
+        from PySide6.QtCore import QTimer
+        self._dl: dict = {}
+        self._dl_timer = QTimer(self)
+        self._dl_timer.setInterval(1000)
+        self._dl_timer.timeout.connect(self._on_dl_tick)
+
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
         self.btn_stop_lab = QPushButton("退出靶场并还原")
@@ -831,6 +876,12 @@ class PageMenu(QWidget):
 
         st = local_lab.manager().status(data["name"]) if self._recipe else {"state": "idle"}
         self._sync_lab_buttons(st.get("state", "idle"), st.get("message", ""))
+
+        is_builtin = (data.get("lab") in local_lab.LAB_RECIPES)
+        show_env = bool(self._recipe) and is_builtin
+        self.env_box.setVisible(show_env)
+        if show_env:
+            self._refresh_env()
         self._goto(2, "靶场详情")
 
     def _set_role(self, btn: QPushButton, object_name: str) -> None:
@@ -872,6 +923,91 @@ class PageMenu(QWidget):
         from core import local_lab
         local_lab.manager().start(self._current_item["name"], self._recipe)
         self._sync_lab_buttons("starting", "正在准备环境…")
+
+    # ------------------------------------------------------------ 环境下载
+    def _refresh_env(self) -> None:
+        from core import local_lab
+        if self._dl and not self._dl.get("done"):
+            return                      # 下载中，别被覆盖
+        env = local_lab.detect_env()
+        has_docker, has_php = env["docker"], env["php"]
+        self.btn_dl_docker.setEnabled(not has_docker)
+        self.btn_dl_docker.setText("Docker 已安装 ✓" if has_docker else "一键下载 Docker Desktop")
+        self.btn_dl_php.setEnabled(not has_php)
+        self.btn_dl_php.setText("PHP 已就绪 ✓" if has_php else "一键下载 phpStudy 面板")
+
+        if has_docker:
+            self.env_hint.setText("已检测到 Docker，可以直接点「一键配置环境」。")
+        elif has_php:
+            self.env_hint.setText("已检测到 PHP，可以直接点「一键配置环境」（没有数据库的靶场可能报 MySQL 错误）。")
+        else:
+            self.env_hint.setText("本机没检测到 Docker / PHP —— 先下一键下载装一个，装完点「重新检测」再启动。")
+
+    def _download_env(self, key: str) -> None:
+        if self._dl and not self._dl.get("done"):
+            return
+        from core import local_lab
+        pkg = local_lab.PACKAGES.get(key) or {}
+        self._dl = {"key": key, "label": pkg.get("label", key), "pct": 0,
+                    "received": 0, "total": 0, "done": False, "path": "", "err": "",
+                    "flag": None}
+        self.btn_dl_docker.setEnabled(False)
+        self.btn_dl_php.setEnabled(False)
+        self.btn_env_refresh.setText("取消下载")
+        self.env_hint.setText(f"正在下载 {self._dl['label']}（{pkg.get('size','')}）…")
+        self._dl_timer.start()
+
+        def prog(received, total, pct):
+            self._dl.update({"received": received, "total": total, "pct": pct})
+
+        def done(path, err):
+            self._dl.update({"done": True, "path": path, "err": err})
+
+        self._dl["flag"] = local_lab.download_async(key, prog, done)
+
+    def _env_refresh_or_cancel(self) -> None:
+        """下载中 = 取消；空闲 = 重新检测环境"""
+        flag = (self._dl or {}).get("flag")
+        if flag is not None and not self._dl.get("done"):
+            flag.set()
+            self.env_hint.setText("已取消下载。")
+            return
+        self._refresh_env()
+
+    def _on_dl_tick(self) -> None:
+        d = self._dl or {}
+        if not d.get("done"):
+            mb = d.get("received", 0) / 1048576
+            total_mb = d.get("total", 0) / 1048576
+            if total_mb:
+                self.env_hint.setText(f"正在下载 {d.get('label')}：{mb:.0f} / {total_mb:.0f} MB（{d.get('pct', 0)}%）")
+            else:
+                self.env_hint.setText(f"正在下载 {d.get('label')}：{mb:.0f} MB")
+            return
+
+        self._dl_timer.stop()
+        self.btn_env_refresh.setText("重新检测")
+        if d.get("err") == "已取消":
+            self.env_hint.setText("已取消下载。")
+            self._refresh_env()
+            return
+        if d.get("err"):
+            self.env_hint.setText("下载失败，可以打开官网手动下载。")
+            self._refresh_env()
+            dialogs.warn(self, "下载失败", f"没能下载成功：{d.get('err')}")
+            return
+
+        path = d.get("path") or ""
+        self.env_hint.setText(f"已下载到：{path}")
+        self._refresh_env()
+        if path and dialogs.ask(self, "下载完成", f"安装包已存到\n{path}\n\n现在打开安装程序吗？"):
+            self._open_local_file(path)
+
+    def _open_local_file(self, path: str) -> None:
+        try:
+            os.startfile(path)          # noqa: S606 - 用户明确点「打开」
+        except Exception:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def _lab_stop(self) -> None:
         if not self._current_item:

@@ -112,6 +112,97 @@ SEARCH_ROOTS = [
 STATE_DIR = app_dir() / "cache"
 STATE_FILE = STATE_DIR / "lab_state.json"
 
+# ---------------------------------------------------------------- 环境安装包
+# 本地靶场要跑起来，最省事的是 Docker（自带 PHP/MySQL/一切）或 phpStudy 一类面板
+DOWNLOAD_DIR = Path.home() / "Downloads"
+
+PACKAGES: dict[str, dict] = {
+    "docker": {
+        "label": "Docker Desktop",
+        "filename": "Docker Desktop Installer.exe",
+        "url": "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe",
+        "page": "https://www.docker.com/products/docker-desktop/",
+        "size": "约 600 MB，装完自带 PHP/MySQL 一键镜像",
+    },
+    "phpstudy": {
+        "label": "phpStudy 面板（小皮）",
+        "filename": "phpstudy-panel-setup.exe",
+        "url": "https://dl.xp.cn/client-updates/3.5.1/xp-term-win-x64-3.5.1.exe",
+        "page": "https://www.xp.cn/download",
+        "size": "约 100 MB，含 Apache + PHP + MySQL，图形界面建站",
+    },
+}
+
+
+def detect_env() -> dict:
+    """本机现成的运行环境：docker / php"""
+    return {"docker": bool(_docker_ok()), "php": bool(_php_exe())}
+
+
+_cancel_flags: dict[str, threading.Event] = {}
+
+
+def download_async(key: str, on_progress=None, on_done=None) -> threading.Event:
+    """后台把安装包下到「下载」文件夹，返回取消开关。
+
+    on_progress(received, total, percent)；on_done(path, error)，用户取消时 error="已取消"。
+    """
+    flag = threading.Event()
+    _cancel_flags[key] = flag
+
+    def worker() -> None:
+        pkg = PACKAGES.get(key) or {}
+        url = pkg.get("url") or ""
+        name = pkg.get("filename") or (key + ".exe")
+        target = DOWNLOAD_DIR / name
+        part = DOWNLOAD_DIR / (name + ".part")
+        try:
+            DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                received = 0
+                with open(part, "wb") as f:
+                    while True:
+                        if flag.is_set():
+                            raise RuntimeError("已取消")
+                        chunk = r.read(1024 * 512)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        received += len(chunk)
+                        pct = int(received * 100 / total) if total else 0
+                        if on_progress:
+                            try:
+                                on_progress(received, total, pct)
+                            except Exception:
+                                pass
+            if flag.is_set():
+                raise RuntimeError("已取消")
+            if part.exists():
+                if target.exists():
+                    try:
+                        target.unlink()
+                    except Exception:
+                        pass
+                part.replace(target)
+            if on_done:
+                on_done(str(target), "")
+        except Exception as e:
+            try:
+                if part.exists():
+                    part.unlink()
+            except Exception:
+                pass
+            err = "已取消" if flag.is_set() else str(e)
+            if on_done:
+                on_done("", err)
+        finally:
+            _cancel_flags.pop(key, None)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return flag
+
 
 # ---------------------------------------------------------------- 小工具
 def _run(cmd, timeout: float = 20.0) -> tuple[int, str]:
