@@ -367,10 +367,15 @@ class PageProxy(QWidget):
         self.btn_bridge_stop.clicked.connect(self.stop_bridge)
         br.addWidget(self.btn_bridge_start)
         br.addWidget(self.btn_bridge_stop)
-        tip = QLabel("系统代理只支持 HTTP；上游是 SOCKS5 时，先启动桥再应用。")
+        tip = QLabel("系统代理注册表支持 http= / https= / ftp= / socks= 四种；设置界面只显示 HTTP。")
         tip.setStyleSheet("color:#6F7A8D;font-size:11px;")
         br.addWidget(tip, 1)
         g4v.addLayout(br)
+
+        self.chk_extra = QCheckBox("补全协议条目（socks= / ftp=，Edge/Chrome 认，WinHTTP 不认）")
+        self.chk_extra.setChecked(True)
+        self.chk_extra.setStyleSheet("color:#8B93A7;font-size:11px;")
+        g4v.addWidget(self.chk_extra)
 
         btns = QHBoxLayout()
         self.btn_apply = QPushButton("应用到系统代理")
@@ -687,15 +692,19 @@ class PageProxy(QWidget):
 
     def apply_proxy(self):
         pol = self.current_policy()
+        extra = self.chk_extra.isChecked()
         bridge_port = None
         if pol["mode"] == "custom" and pol["proto"].startswith("socks"):
             ok, msg = self.ensure_bridge()
-            if not ok:
+            if ok:
+                bridge_port = self._bridge.port
+            elif not extra:
                 QMessageBox.critical(self, "无法应用", msg + "\n（SOCKS5 需要先经本地桥才能写进系统代理）")
                 return
-            bridge_port = self._bridge.port
+            else:
+                log("本地桥没起来，这次只写 socks= 条目（仅浏览器可用，WinHTTP 读不到）", "warn")
         ok, msg = apply_policy_to_system(pol, save_backup_cb=self._save_backup,
-                                         bridge_port=bridge_port)
+                                         bridge_port=bridge_port, extra_protocols=extra)
         if ok:
             log(f"已应用到系统代理：{msg}", "ok")
             QMessageBox.information(self, "已应用", msg)

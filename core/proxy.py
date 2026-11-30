@@ -43,8 +43,9 @@ def _reg_open(write: bool = False):
 
 
 def read_system_proxy() -> dict:
-    """返回 {'enable':bool,'http','https','socks','raw','bypass'}"""
-    data = {"enable": False, "http": "", "https": "", "socks": "", "raw": "", "bypass": ""}
+    """返回 {'enable':bool,'http','https','socks','ftp','raw','bypass'}"""
+    data = {"enable": False, "http": "", "https": "", "socks": "", "ftp": "",
+            "raw": "", "bypass": ""}
     try:
         with _reg_open() as key:
             data["enable"] = bool(winreg.QueryValueEx(key, "ProxyEnable")[0])
@@ -64,7 +65,7 @@ def read_system_proxy() -> dict:
                     continue
                 k, v = part.split("=", 1)
                 k = k.strip().lower()
-                if k in ("http", "https", "socks", "socks5"):
+                if k in ("http", "https", "socks", "socks5", "ftp"):
                     data["https" if k == "socks5" else k] = v.strip()
         else:
             data["http"] = data["https"] = raw
@@ -306,12 +307,17 @@ def policy_summary(policy: dict) -> str:
 # ---------------- 应用到系统代理（供外部浏览器使用） ----------------
 
 def apply_policy_to_system(policy: dict, save_backup_cb=None,
-                           bridge_port: int | None = None) -> tuple[bool, str]:
+                           bridge_port: int | None = None,
+                           extra_protocols: bool = True) -> tuple[bool, str]:
     """把策略写到 Windows 系统代理。外部浏览器（Edge/Chrome）只认系统代理。
     写之前会先备份当前系统代理，通过 save_backup_cb 交给调用方保存。
 
     bridge_port：本地 HTTP 桥端口。给了就把系统代理指向桥，
-    这样只有 SOCKS 的上游也能被浏览器使用。"""
+    这样只有 SOCKS 的上游也能被浏览器使用。
+    extra_protocols：是否同时写入 socks= / ftp= 条目。
+        Windows 的 ProxyServer 支持 http= / https= / ftp= / socks= 四种，
+        设置界面只暴露 HTTP，但注册表里能写全 —— Edge/Chrome(WinINET) 认 socks=，
+        WinHTTP / .NET / 部分服务读不到 SOCKS，所以 HTTP 条目仍然保留。"""
     mode = (policy or {}).get("mode", "system")
     backup = backup_system_proxy()
     if save_backup_cb:
@@ -331,17 +337,37 @@ def apply_policy_to_system(policy: dict, save_backup_cb=None,
                    policy.get("user", ""), policy.get("pwd", ""))
     if not p["host"] or not p["port"]:
         return False, "自定义代理地址不完整，请按 127.0.0.1:7890 填写"
+    override = ",".join(merge_bypass(policy.get("bypass", "")))
+
     if p["proto"].startswith("socks"):
         if bridge_port:
-            server = f"http=127.0.0.1:{bridge_port};https=127.0.0.1:{bridge_port}"
-            override = ",".join(merge_bypass(policy.get("bypass", "")))
+            parts = [f"http=127.0.0.1:{bridge_port}", f"https=127.0.0.1:{bridge_port}"]
+            if extra_protocols:
+                parts.append(f"socks={p['host']}:{p['port']}")
+            server = ";".join(parts)
             ok, ret = set_windows_proxy(server, override)
-            return ok, (f"已让系统代理指向本地 HTTP 桥 127.0.0.1:{bridge_port}" if ok else ret)
-        return False, ("Windows 系统代理只支持 HTTP/HTTPS，无法直接写入 SOCKS5。\n"
-                       "点「启动本地桥」后再应用，或改用代理软件的 HTTP 端口。")
+            if not ok:
+                return False, ret
+            msg = f"已让系统代理指向本地 HTTP 桥 127.0.0.1:{bridge_port}"
+            if extra_protocols:
+                msg += f"，并补了 socks={p['host']}:{p['port']}"
+            return True, msg
+        if extra_protocols:
+            server = f"socks={p['host']}:{p['port']}"
+            ok, ret = set_windows_proxy(server, override)
+            if not ok:
+                return False, ret
+            return True, ("已写入系统代理 socks=…\n"
+                          "Edge/Chrome（WinINET）能用；WinHTTP、.NET、部分服务读不到 SOCKS，"
+                          "想要全局生效请先「启动本地桥」再应用")
+        return False, ("WinHTTP/.NET 只认 HTTP，SOCKS 写进去它们也用不了。\n"
+                       "点「启动本地桥」后再应用，或勾上「补全 socks=/ftp= 条目」只给浏览器用。")
+
     # WinINET 里 http= / https= 指的是"该协议走哪个代理"，不是代理本身用 TLS
-    server = f"http={p['host']}:{p['port']};https={p['host']}:{p['port']}"
-    override = ",".join(merge_bypass(policy.get("bypass", "")))
+    parts = [f"http={p['host']}:{p['port']}", f"https={p['host']}:{p['port']}"]
+    if extra_protocols:
+        parts.append(f"ftp={p['host']}:{p['port']}")
+    server = ";".join(parts)
     ok, ret = set_windows_proxy(server, override)
     return ok, (f"已写入系统代理 {server}" if ok else ret)
 
@@ -587,7 +613,10 @@ def system_proxy_text() -> str:
     info = read_system_proxy()
     if not info["enable"]:
         return "未开启（直连）"
-    if info["http"] or info["https"] or info["socks"]:
-        return (info["https"] or info["http"] or info["socks"]) + (
-            f"（绕过 {info['bypass']}）" if info["bypass"] else "")
+    bits = []
+    for name, key in (("http", "http"), ("https", "https"), ("socks", "socks"), ("ftp", "ftp")):
+        if info.get(key):
+            bits.append(f"{name}={info[key]}")
+    if bits:
+        return "；".join(bits) + (f"（绕过 {info['bypass']}）" if info["bypass"] else "")
     return "已开启但地址为空"
