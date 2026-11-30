@@ -254,7 +254,7 @@ netstat -ano | findstr :10808
     </div>
     <ol>
       <li><b>启动本地桥</b>：日志出现「本地 HTTP 桥已启动 127.0.0.1:15800 → socks5 …」。</li>
-      <li><b>应用到系统代理</b>：注册表写入 <code>http=127.0.0.1:15800;https=127.0.0.1:15800</code>，
+      <li><b>应用到系统代理</b>：按你勾选的「写入协议」往注册表写 ProxyServer —— 勾 HTTP 写 <code>http=</code>，勾 HTTPS 写 <code>https=</code>，勾 FTP 写 <code>ftp=</code>，勾 SOCKS 写 <code>socks=</code>（直指上游，只有 Edge/Chrome 认）。
         绕过列表强制包含 <code>127.0.0.1 / localhost / ::1 / 0.0.0.0</code>（本机服务永不被代理）。</li>
       <li>此时打开 Edge，<b>不用手动去 Windows 设置里填</b>。</li>
       <li>用完点 <b>关闭系统代理</b>；想回到你原来的设置点 <b>恢复上次</b>；想把痕迹清掉点 <b>一键清空</b>。</li>

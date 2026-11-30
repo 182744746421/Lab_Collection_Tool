@@ -372,10 +372,28 @@ class PageProxy(QWidget):
         br.addWidget(tip, 1)
         g4v.addLayout(br)
 
-        self.chk_extra = QCheckBox("补全协议条目（socks= / ftp=，Edge/Chrome 认，WinHTTP 不认）")
-        self.chk_extra.setChecked(True)
-        self.chk_extra.setStyleSheet("color:#8B93A7;font-size:11px;")
-        g4v.addWidget(self.chk_extra)
+        # 写入协议：自己选，写进注册表的 ProxyServer
+        proto_row = QHBoxLayout()
+        proto_lab = QLabel("写入协议")
+        proto_lab.setObjectName("FieldName")
+        proto_row.addWidget(proto_lab)
+        self.chk_proto: dict[str, QCheckBox] = {}
+        for key, text, tip_text in (
+            ("http", "HTTP", "大部分程序、WinHTTP 靠它"),
+            ("https", "HTTPS", "加密站点靠它"),
+            ("ftp", "FTP", "老式 FTP 客户端才用"),
+            ("socks", "SOCKS", "只给 Edge/Chrome 用，WinHTTP 读不到"),
+        ):
+            cb = QCheckBox(text)
+            cb.setToolTip(tip_text)
+            cb.setChecked(key in ("http", "https", "ftp", "socks"))
+            cb.setStyleSheet("color:#C7D1E3;font-size:11px;")
+            cb.stateChanged.connect(self.refresh_chips)
+            self.chk_proto[key] = cb
+            proto_row.addWidget(cb)
+            proto_row.addSpacing(6)
+        proto_row.addStretch()
+        g4v.addLayout(proto_row)
 
         btns = QHBoxLayout()
         self.btn_apply = QPushButton("应用到系统代理")
@@ -423,10 +441,20 @@ class PageProxy(QWidget):
         self.le_pwd.setText(p.get("pwd", ""))
         self.le_bypass.setText(p.get("bypass", ""))
         self.chk_insecure.setChecked(bool(p.get("insecure", False)))
+        saved_protos = p.get("sys_proto")
+        if isinstance(saved_protos, (list, tuple)):
+            picked = {str(x).lower() for x in saved_protos}
+            for key, cb in self.chk_proto.items():
+                cb.setChecked(key in picked)
         verify = cfg.get("verify_targets") or {}
         self.le_overseas.setText(verify.get("overseas") or DEFAULT_OVERSEAS)
         self.le_domestic.setText(verify.get("domestic") or DEFAULT_DOMESTIC)
         self._mode_changed()
+
+    def selected_protocols(self) -> list[str]:
+        """用户勾选的要写进系统代理的协议，顺序固定 http/https/ftp/socks"""
+        return [k for k in ("http", "https", "ftp", "socks")
+                if k in self.chk_proto and self.chk_proto[k].isChecked()]
 
     def current_policy(self) -> dict:
         return {
@@ -437,6 +465,7 @@ class PageProxy(QWidget):
             "pwd": self.le_pwd.text().strip(),
             "bypass": self.le_bypass.text().strip(),
             "insecure": self.chk_insecure.isChecked(),
+            "sys_proto": self.selected_protocols(),
         }
 
     def _on_addr_changed(self, *_):
@@ -692,19 +721,21 @@ class PageProxy(QWidget):
 
     def apply_proxy(self):
         pol = self.current_policy()
-        extra = self.chk_extra.isChecked()
+        protos = self.selected_protocols()
+        if not protos:
+            QMessageBox.warning(self, "提示", "至少要勾选一个要写入的协议（HTTP / HTTPS / FTP / SOCKS）")
+            return
+        need_bridge = (pol["mode"] == "custom" and pol["proto"].startswith("socks")
+                       and any(k in protos for k in ("http", "https", "ftp")))
         bridge_port = None
-        if pol["mode"] == "custom" and pol["proto"].startswith("socks"):
+        if need_bridge:
             ok, msg = self.ensure_bridge()
             if ok:
                 bridge_port = self._bridge.port
-            elif not extra:
-                QMessageBox.critical(self, "无法应用", msg + "\n（SOCKS5 需要先经本地桥才能写进系统代理）")
-                return
             else:
-                log("本地桥没起来，这次只写 socks= 条目（仅浏览器可用，WinHTTP 读不到）", "warn")
+                log(f"本地桥没起来：{msg}，本次只写 socks= 条目（仅浏览器可用）", "warn")
         ok, msg = apply_policy_to_system(pol, save_backup_cb=self._save_backup,
-                                         bridge_port=bridge_port, extra_protocols=extra)
+                                         bridge_port=bridge_port, protocols=protos)
         if ok:
             log(f"已应用到系统代理：{msg}", "ok")
             QMessageBox.information(self, "已应用", msg)

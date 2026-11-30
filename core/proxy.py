@@ -306,18 +306,36 @@ def policy_summary(policy: dict) -> str:
 
 # ---------------- 应用到系统代理（供外部浏览器使用） ----------------
 
+SYS_PROTOCOLS = ("http", "https", "ftp", "socks")
+DEFAULT_SYS_PROTOCOLS = ["http", "https", "ftp", "socks"]
+
+
+def normalize_protocols(protocols=None) -> list[str]:
+    """把用户勾选的协议规整成 http/https/ftp/socks 的有序子集（保持固定顺序）。"""
+    if protocols is None:
+        return list(DEFAULT_SYS_PROTOCOLS)
+    if isinstance(protocols, bool):                     # 兼容旧参数
+        return list(SYS_PROTOCOLS) if protocols else ["http", "https"]
+    if isinstance(protocols, str):
+        protocols = [protocols]
+    picked = {str(x).strip().lower() for x in protocols if str(x).strip()}
+    return [k for k in SYS_PROTOCOLS if k in picked]
+
+
 def apply_policy_to_system(policy: dict, save_backup_cb=None,
                            bridge_port: int | None = None,
-                           extra_protocols: bool = True) -> tuple[bool, str]:
+                           protocols=None) -> tuple[bool, str]:
     """把策略写到 Windows 系统代理。外部浏览器（Edge/Chrome）只认系统代理。
     写之前会先备份当前系统代理，通过 save_backup_cb 交给调用方保存。
 
-    bridge_port：本地 HTTP 桥端口。给了就把系统代理指向桥，
+    bridge_port：本地 HTTP 桥端口。给了就把 HTTP 类条目指向桥，
     这样只有 SOCKS 的上游也能被浏览器使用。
-    extra_protocols：是否同时写入 socks= / ftp= 条目。
-        Windows 的 ProxyServer 支持 http= / https= / ftp= / socks= 四种，
-        设置界面只暴露 HTTP，但注册表里能写全 —— Edge/Chrome(WinINET) 认 socks=，
-        WinHTTP / .NET / 部分服务读不到 SOCKS，所以 HTTP 条目仍然保留。"""
+    protocols：要写进注册表 ProxyServer 的协议子集，可选 http/https/ftp/socks。
+        Windows 的 ProxyServer 支持这四种（设置界面只暴露 HTTP）：
+        - http/https/ftp 交给「HTTP 代理（或本地桥）」处理；
+        - socks= 直接写上上游 SOCKS 地址，只有 Edge/Chrome(WinINET) 认，
+          WinHTTP / .NET 读不到。
+        不传 = 全写。"""
     mode = (policy or {}).get("mode", "system")
     backup = backup_system_proxy()
     if save_backup_cb:
@@ -337,39 +355,44 @@ def apply_policy_to_system(policy: dict, save_backup_cb=None,
                    policy.get("user", ""), policy.get("pwd", ""))
     if not p["host"] or not p["port"]:
         return False, "自定义代理地址不完整，请按 127.0.0.1:7890 填写"
+
+    protos = normalize_protocols(protocols)
+    if not protos:
+        return False, "至少要勾选一个协议（http / https / ftp / socks）"
+
     override = ",".join(merge_bypass(policy.get("bypass", "")))
+    is_socks = p["proto"].startswith("socks")
 
-    if p["proto"].startswith("socks"):
-        if bridge_port:
-            parts = [f"http=127.0.0.1:{bridge_port}", f"https=127.0.0.1:{bridge_port}"]
-            if extra_protocols:
+    # HTTP 类条目指向谁：SOCKS 上游必须经桥；HTTP 上游直接指向上游
+    http_target = f"127.0.0.1:{bridge_port}" if (is_socks and bridge_port) else f"{p['host']}:{p['port']}"
+
+    parts: list[str] = []
+    skipped: list[str] = []
+    for key in protos:
+        if key == "socks":
+            if is_socks:
                 parts.append(f"socks={p['host']}:{p['port']}")
-            server = ";".join(parts)
-            ok, ret = set_windows_proxy(server, override)
-            if not ok:
-                return False, ret
-            msg = f"已让系统代理指向本地 HTTP 桥 127.0.0.1:{bridge_port}"
-            if extra_protocols:
-                msg += f"，并补了 socks={p['host']}:{p['port']}"
-            return True, msg
-        if extra_protocols:
-            server = f"socks={p['host']}:{p['port']}"
-            ok, ret = set_windows_proxy(server, override)
-            if not ok:
-                return False, ret
-            return True, ("已写入系统代理 socks=…\n"
-                          "Edge/Chrome（WinINET）能用；WinHTTP、.NET、部分服务读不到 SOCKS，"
-                          "想要全局生效请先「启动本地桥」再应用")
-        return False, ("WinHTTP/.NET 只认 HTTP，SOCKS 写进去它们也用不了。\n"
-                       "点「启动本地桥」后再应用，或勾上「补全 socks=/ftp= 条目」只给浏览器用。")
+            else:
+                skipped.append("socks（上游是 HTTP 代理，不是 SOCKS 服务，写不了）")
+            continue
+        # http / https / ftp
+        if is_socks and not bridge_port:
+            skipped.append(f"{key}（SOCKS 上游要先启动本地桥才写得了）")
+            continue
+        parts.append(f"{key}={http_target}")
 
-    # WinINET 里 http= / https= 指的是"该协议走哪个代理"，不是代理本身用 TLS
-    parts = [f"http={p['host']}:{p['port']}", f"https={p['host']}:{p['port']}"]
-    if extra_protocols:
-        parts.append(f"ftp={p['host']}:{p['port']}")
+    if not parts:
+        return False, ("勾选的协议都写不了：\n" + "\n".join("- " + s for s in skipped) +
+                       "\n请勾选 socks，或先「启动本地桥」再勾 http/https/ftp。")
+
     server = ";".join(parts)
     ok, ret = set_windows_proxy(server, override)
-    return ok, (f"已写入系统代理 {server}" if ok else ret)
+    if not ok:
+        return False, ret
+    msg = f"已写入系统代理 {server}"
+    if skipped:
+        msg += "\n（跳过：" + "；".join(skipped) + "）"
+    return True, msg
 
 
 # ---------------- 连通探测 ----------------
