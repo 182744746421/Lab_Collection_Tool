@@ -58,27 +58,32 @@ LAB_RECIPES: dict[str, dict] = {
         "title": "Pikachu",
         "url": "http://127.0.0.1/pikachu/",
         "port": 80,
+        "docker": {"image": "area39/pikachu", "container": "lab_pikachu",
+                   "ports": "8082:80", "url": "http://127.0.0.1:8082/"},
         "php": {"dirs": ("pikachu", "Pikachu"), "port": 8082,
                 "url": "http://127.0.0.1:8082/"},
-        "tips": "Pikachu 需要 PHP + MySQL。把 pikachu 目录放进 phpStudy 的 WWW 下，"
-                "浏览器访问 http://127.0.0.1/pikachu 即可。",
+        "tips": "Pikachu 需要 PHP + MySQL。一键配置会直接用 Docker 起容器（首次拉镜像慢一些）；"
+                "也可以把 pikachu 目录放进 phpStudy 的 WWW。",
     },
     "sqli": {
         "title": "SQLi-Labs",
         "url": "http://127.0.0.1/sqlilabs/",
         "port": 80,
+        "docker": {"image": "acgpiano/sqli-labs", "container": "lab_sqli",
+                   "ports": "8083:80", "url": "http://127.0.0.1:8083/"},
         "php": {"dirs": ("sqli-labs", "sqlilabs", "sqli-labs-master"), "port": 8083,
                 "url": "http://127.0.0.1:8083/"},
-        "tips": "SQLi-Labs 需要 PHP + MySQL（要建 security 库）。推荐 phpStudy 建站，"
-                "或 Docker：docker run -d -p 80:80 acgpiano/sqli-labs。",
+        "tips": "SQLi-Labs 需要 PHP + MySQL。一键配置会直接用 Docker 起容器。",
     },
     "upload": {
         "title": "Upload-Labs",
         "url": "http://127.0.0.1/upload-labs/",
         "port": 80,
+        "docker": {"image": "c0ny1/upload-labs", "container": "lab_upload",
+                   "ports": "8084:80", "url": "http://127.0.0.1:8084/"},
         "php": {"dirs": ("upload-labs", "upload-labs-master", "uploadlabs"), "port": 8084,
                 "url": "http://127.0.0.1:8084/"},
-        "tips": "Upload-Labs 需要 PHP。把 upload-labs 目录放进 phpStudy 的 WWW 下即可。",
+        "tips": "Upload-Labs 需要 PHP。一键配置会直接用 Docker 起容器。",
     },
     "xss": {
         "title": "XSS-Labs",
