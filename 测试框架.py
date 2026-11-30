@@ -233,6 +233,28 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(root)
 
+        try:
+            from core.theme import register_restyler
+            register_restyler(self)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------
+    # 原生标题栏 / 上边框：刷成界面底色，深色下不再突兀
+    # ------------------------------------------------------------
+    def apply_theme(self) -> None:
+        try:
+            from core.theme import current_mode, palette
+            from core.winframe import apply_frame
+            c = palette()
+            apply_frame(self, current_mode() == "dark", c["page"], c["text"])
+        except Exception:
+            pass
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.apply_theme()
+
     # ------------------------------------------------------------
     # 单实例：被第二个进程唤醒时，把已有窗口叫到前台
     # ------------------------------------------------------------
