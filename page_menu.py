@@ -538,12 +538,6 @@ class PageMenu(QWidget):
         lay.setContentsMargins(40, 36, 40, 36)
         lay.setSpacing(18)
 
-        from core import theme as T
-        c = T.palette()
-        tip_label = QLabel("选择靶场类型")
-        tip_label.setStyleSheet(f"color:{c['text2']};font-size:15px;background:transparent;")
-        lay.addWidget(tip_label)
-
         self.menu_buttons = {}
         icon_map = {
             "国内靶场": svg_to_icon(SVG_CN),
