@@ -100,6 +100,18 @@ _RGBA_RE = re.compile(
     r"rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([0-9.]+)\s*)?\)")
 _THEMED_MARK = "/* themed */"
 
+# 页头 / 页脚这种“结构条”用固定配色：不跟主题变，深色主题下也一眼能认出是同一条
+CHROME_BG = "#14181F"
+CHROME_LINE = "#242A37"
+CHROME_TITLE = "#F5F7FA"
+CHROME_SUB = "#8B93A7"
+CHROME_BADGE_TEXT = "#2563EB"
+
+
+def fixed_qss(qss: str) -> str:
+    """固定配色控件的样式：带上 themed 标记，切主题时不会被重着色"""
+    return _THEMED_MARK + (qss or "")
+
 _mode = "dark"
 _settings: dict = {}
 _restylers: list = []

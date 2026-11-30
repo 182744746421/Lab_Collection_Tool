@@ -279,6 +279,14 @@ class PageMenu(QWidget):
         nav_lay.addWidget(self.btn_back)
         nav_lay.addWidget(self.lab_title)
         nav_lay.addStretch()
+        # 页头固定深色，不跟主题变（和设置页/代理页同一条）
+        from core import theme as _T
+        nav.setStyleSheet(_T.fixed_qss(f"""
+QFrame#NavBar {{ background: {_T.CHROME_BG}; border-bottom: 1px solid {_T.CHROME_LINE}; }}
+QLabel#NavTitle {{ color: {_T.CHROME_TITLE}; }}
+QPushButton#BackButton {{ color: #7A9BFF; background: transparent; border: none; padding: 6px 10px; }}
+QPushButton#BackButton:hover {{ color: #A5BCFF; }}
+"""))
         root_lay.addWidget(nav)
 
         self.stack = QStackedWidget()
@@ -481,11 +489,13 @@ class PageMenu(QWidget):
     def show_detail(self, data: dict):
         color = self.diff_color_map.get(data["difficulty"], "#888888")
 
+        from core import theme as _T
+        c = _T.palette()
         html = f"""
-        <h2 style="color:#E4E7ED;margin:0;font-size:20px;font-weight:bold;">{data['name']}</h2>
-        <p style="color:#7A9BFF;font-size:14px;margin-top:2px;">{data['url']}</p>
-        <hr style="border:none;border-top:1px solid #242A37;margin:14px 0;">
-        <p style="color:#B0B8CC;line-height:2.0;font-size:15px;">{data['content']}</p>
+        <h2 style="color:{c['text']};margin:0;font-size:20px;font-weight:bold;">{data['name']}</h2>
+        <p style="color:{c['accent2']};font-size:14px;margin-top:2px;">{data['url']}</p>
+        <hr style="border:none;border-top:1px solid {c['border']};margin:14px 0;">
+        <p style="color:{c['text2']};line-height:2.0;font-size:15px;">{data['content']}</p>
         """
 
         self.detail_view.setHtml(html)

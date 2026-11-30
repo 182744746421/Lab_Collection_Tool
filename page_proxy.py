@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from core.bridge import get_shared_bridge, shared_bridge, HttpProxyBridge
 from core.config import load_config, save_config
 from core.logbus import bus, log
+from core import theme as T
 try:                                    # 使用指南网页，缺文件不影响主程序
     from guide_site import open_guide as _open_guide
 except Exception:                       # pragma: no cover
@@ -34,57 +35,68 @@ from core.proxy import (
 
 LEVEL_COLORS = {"info": "#9AA6BA", "ok": "#5BD08B", "warn": "#E0A33E", "error": "#FF6B6B"}
 
-STYLE = """
-QWidget#PageProxy { background: #0F1218; }
-QFrame#NavBar {
-    background: transparent;
-    border-bottom: 1px solid #242A37;
-}
-QLabel#NavTitle { color: #F5F7FA; font-size: 18px; font-weight: 700; }
-QFrame#ProxyCard {
-    background: #151922;
-    border: 1px solid rgba(255,255,255,0.12);
+
+def page_qss(c: dict) -> str:
+    """本页样式全部按当前主题调色板生成，不再依赖“把深色反着染”"""
+    return f"""
+QWidget#PageProxy {{ background: {c['page']}; }}
+QLabel#NavTitle {{ font-size: 18px; font-weight: 700; }}
+QLabel#NavSub {{ font-size: 11px; }}
+QFrame#ProxyCard {{
+    background: {c['card']};
+    border: 1px solid {c['border']};
     border-radius: 12px;
-}
-QLabel#CardTitle { color: #ECEFF4; font-size: 13px; font-weight: 700; }
-QLabel { color: #B0B8CC; font-size: 12px; }
-QLabel#FieldName { color: #7C879B; }
-QLabel#Value { color: #ECEFF4; font-weight: 600; }
-QLineEdit, QComboBox {
-    background: #1B202B; color: #ECEFF4; border: 1px solid #2A3140;
+}}
+QLabel#CardTitle {{ color: {c['text']}; font-size: 13px; font-weight: 700; }}
+QLabel {{ color: {c['text2']}; font-size: 12px; }}
+QLabel#FieldName {{ color: {c['muted']}; }}
+QLabel#Value {{ color: {c['text']}; font-weight: 600; }}
+QLabel#Hint {{ color: {c['muted']}; font-size: 11px; }}
+QLabel#ChipTitle {{ color: {c['muted']}; font-size: 11px; }}
+QLabel#ChipValue {{ color: {c['text2']}; font-size: 13px; font-weight: 600; }}
+QLineEdit, QComboBox {{
+    background: {c['field']}; color: {c['text']}; border: 1px solid {c['border2']};
     border-radius: 8px; padding: 5px 9px; min-height: 20px; font-size: 12px;
-}
-QLineEdit:focus, QComboBox:focus { border: 1px solid #7A9BFF; }
-QLineEdit:disabled, QComboBox:disabled { color: #5F6879; background: #171B23; }
-QPushButton {
-    background: #232A38; color: #DCE2EE; border: 1px solid #2E3647;
+}}
+QLineEdit:focus, QComboBox:focus {{ border: 1px solid {c['accent2']}; }}
+QLineEdit:disabled, QComboBox:disabled {{
+    color: {c['muted']}; background: {c['card2']}; border-color: {c['border']};
+}}
+QComboBox QAbstractItemView {{
+    background: {c['card']}; color: {c['text']}; border: 1px solid {c['border']};
+    selection-background-color: {c['accent']}; selection-color: {c['accent_text']};
+    outline: none;
+}}
+QPushButton {{
+    background: {c['card2']}; color: {c['text2']}; border: 1px solid {c['border2']};
     border-radius: 8px; padding: 6px 12px; font-size: 12px;
-}
-QPushButton:hover { border: 1px solid #7A9BFF; color: #fff; }
-QPushButton:pressed { background: #2C3446; }
-QPushButton:disabled { color: #5F6879; border-color: #242A37; }
-QPushButton#Primary {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #3B5BDB, stop:1 #5B7DF0);
-    color: #FFFFFF; border: none; font-weight: 600;
-}
-QPushButton#Primary:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4567F0, stop:1 #6B8AFF); }
-QPushButton#Preset { text-align: left; padding: 5px 10px; }
-QTextEdit {
-    background: #0C0F14; color: #C7D0E0; border: 1px solid #242A37;
+}}
+QPushButton:hover {{ border: 1px solid {c['accent2']}; color: {c['text']}; }}
+QPushButton:pressed {{ background: {c['field']}; }}
+QPushButton:disabled {{ color: {c['muted']}; border-color: {c['border']}; }}
+QPushButton#Primary {{
+    background: {c['accent']}; color: {c['accent_text']}; border: none; font-weight: 600;
+}}
+QPushButton#Primary:hover {{ background: {c['accent2']}; }}
+QPushButton#Preset {{ text-align: left; padding: 5px 10px; }}
+QTextEdit {{
+    background: {c['card2']}; color: {c['text2']}; border: 1px solid {c['border']};
     border-radius: 10px; font-family: Consolas, 'Microsoft YaHei UI'; font-size: 12px;
     padding: 6px;
-}
-QListWidget {
-    background: #0C0F14; color: #C7D0E0; border: 1px solid #242A37;
+}}
+QListWidget {{
+    background: {c['card2']}; color: {c['text2']}; border: 1px solid {c['border']};
     border-radius: 10px; font-size: 12px; outline: none; padding: 4px;
-}
-QListWidget::item { padding: 4px 6px; border-radius: 6px; }
-QListWidget::item:hover { background: #1B202B; }
-QFrame#Chip { background: #151922; border: 1px solid #242A37; border-radius: 10px; }
-QLabel#Verdict {
-    background: #10141C; border: 1px solid #242A37; border-radius: 10px;
-    padding: 8px 10px; font-size: 12px;
-}
+}}
+QListWidget::item {{ padding: 4px 6px; border-radius: 6px; color: {c['text2']}; }}
+QListWidget::item:hover {{ background: {c['field']}; }}
+QFrame#Chip {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 10px; }}
+QLabel#Verdict {{
+    background: {c['card2']}; border: 1px solid {c['border']}; border-radius: 10px;
+    padding: 8px 10px; font-size: 12px; color: {c['text2']};
+}}
+QCheckBox {{ color: {c['text2']}; font-size: 12px; spacing: 7px; }}
+QScrollArea {{ background: transparent; border: none; }}
 """
 
 
@@ -100,18 +112,27 @@ class Chip(QFrame):
         lay.setContentsMargins(10, 6, 10, 6)
         lay.setSpacing(1)
         self.lab_title = QLabel(title)
-        self.lab_title.setStyleSheet("color:#7C879B;font-size:11px;")
+        self.lab_title.setObjectName("ChipTitle")
         self.lab_value = QLabel("未检测")
-        self.lab_value.setStyleSheet("color:#9AA6BA;font-size:13px;font-weight:600;")
+        self.lab_value.setObjectName("ChipValue")
         lay.addWidget(self.lab_title)
         lay.addWidget(self.lab_value)
 
     def set_state(self, text: str, color: str = "#9AA6BA", tip: str = ""):
         self.lab_value.setText(text)
-        self.lab_value.setStyleSheet(f"color:{color};font-size:13px;font-weight:600;")
+        try:
+            c = T.palette()
+            card, line = c["card"], c["border"]
+        except Exception:
+            card, line = "#151922", "#242A37"
+        self.lab_value.setStyleSheet(
+            T.fixed_qss(f"color:{color};font-size:13px;font-weight:600;background:transparent;"))
         self.setStyleSheet(
-            f"QFrame#Chip{{background:#151922;border:1px solid {color}55;"
-            f"border-left:3px solid {color};border-radius:10px;}}"
+            T.fixed_qss(
+                f"QFrame#Chip{{background:{card};border:1px solid {line};"
+                f"border-left:3px solid {color};border-radius:10px;}}"
+                f"QFrame#Chip QLabel#ChipTitle{{color:{c['muted']};font-size:11px;background:transparent;}}"
+            )
         )
         if tip:
             self.setToolTip(tip)
@@ -158,7 +179,7 @@ class PageProxy(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("PageProxy")
-        self.setStyleSheet(STYLE)
+        self._apply_theme()
         self._detect_thread = None
         self._verify_thread = None
         self._bridge: HttpProxyBridge | None = None
@@ -169,6 +190,16 @@ class PageProxy(QWidget):
         self.refresh_system_status()
         self.refresh_bridge_state()
         log("代理中心已就绪：自动检测 / 预设 / 本地 HTTP 桥 / 一键验证", "info")
+        T.register_restyler(self)
+
+    def apply_theme(self) -> None:
+        """切主题时重新生成整套配色"""
+        self._apply_theme()
+
+    def _apply_theme(self) -> None:
+        self.setStyleSheet(T.fixed_qss(page_qss(T.palette())))
+        if hasattr(self, "chip_mode"):          # 主题切换后把状态卡也重刷一遍
+            self.refresh_chips()
 
     # ==================== UI ====================
     def _build_ui(self):
@@ -185,18 +216,26 @@ class PageProxy(QWidget):
         t = QLabel("代理中心")
         t.setObjectName("NavTitle")
         sub = QLabel(f"固定直连：{' / '.join(FIXED_BYPASS)}（不可删除）")
-        sub.setStyleSheet("color:#6F7A8D;font-size:11px;")
+        sub.setObjectName("NavSub")
         head.addWidget(t)
         head.addStretch()
         head.addWidget(sub)
         self.btn_guide = QPushButton("使用指南 ↗")
+        self.btn_guide.setObjectName("GuideBtn")
         self.btn_guide.setCursor(Qt.PointingHandCursor)
         self.btn_guide.setToolTip("打开代理使用说明（本机网页，离线可用）")
-        self.btn_guide.setStyleSheet(
-            "QPushButton{background:#1B2230;color:#C7D1E3;border:1px solid #33405A;"
-            "border-radius:8px;padding:4px 12px;font-size:12px;}"
-            "QPushButton:hover{background:#243049;color:#FFFFFF;border:1px solid #5B7DF0;}"
-        )
+        # 页头固定深色，不跟主题变（和设置页同一条）
+        from core import theme as _T
+        nav.setStyleSheet(_T.fixed_qss(f"""
+QFrame#NavBar {{ background: {_T.CHROME_BG}; border-bottom: 1px solid {_T.CHROME_LINE}; }}
+QLabel#NavTitle {{ color: {_T.CHROME_TITLE}; }}
+QLabel#NavSub {{ color: {_T.CHROME_SUB}; }}
+QPushButton#GuideBtn {{
+    background: #1B2230; color: #C7D1E3; border: 1px solid #33405A;
+    border-radius: 8px; padding: 4px 12px; font-size: 12px;
+}}
+QPushButton#GuideBtn:hover {{ background: #243049; color: #FFFFFF; border: 1px solid #5B7DF0; }}
+"""))
         self.btn_guide.clicked.connect(self.open_guide_page)
         head.addWidget(self.btn_guide)
         root.addWidget(nav)
@@ -245,7 +284,7 @@ class PageProxy(QWidget):
         self.btn_detect.setObjectName("Primary")
         self.btn_detect.clicked.connect(self.detect_proxies)
         self.lab_detect = QLabel("点一下，自动扫 v2rayN / Clash / Burp 常见端口")
-        self.lab_detect.setStyleSheet("color:#6F7A8D;font-size:11px;")
+        self.lab_detect.setObjectName("Hint")
         det_row.addWidget(self.btn_detect)
         det_row.addWidget(self.lab_detect, 1)
         g1v.addLayout(det_row)
@@ -373,7 +412,7 @@ class PageProxy(QWidget):
         br.addWidget(self.btn_bridge_start)
         br.addWidget(self.btn_bridge_stop)
         tip = QLabel("系统代理注册表支持 http= / https= / ftp= / socks= 四种；设置界面只显示 HTTP。")
-        tip.setStyleSheet("color:#6F7A8D;font-size:11px;")
+        tip.setObjectName("Hint")
         br.addWidget(tip, 1)
         g4v.addLayout(br)
 
@@ -392,7 +431,7 @@ class PageProxy(QWidget):
             cb = QCheckBox(text)
             cb.setToolTip(tip_text)
             cb.setChecked(key in ("http", "https", "ftp", "socks"))
-            cb.setStyleSheet("color:#C7D1E3;font-size:11px;")
+            cb.stateChanged.connect(self.refresh_chips)
             cb.stateChanged.connect(self.refresh_chips)
             self.chk_proto[key] = cb
             proto_row.addWidget(cb)

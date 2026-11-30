@@ -150,6 +150,7 @@ class PageSetting(QWidget):
         # ---------- 底部操作栏（固定在下方，不随滚动） ----------
         footer = QWidget()
         footer.setObjectName("FooterBar")
+        self.widget_footer = footer
         fbar = QHBoxLayout(footer)
         fbar.setContentsMargins(22, 10, 22, 12)
         self.lab_state = QLabel("没有未保存的修改")
@@ -170,6 +171,37 @@ class PageSetting(QWidget):
         self._apply_style()
 
     # ---------------------------------------------------------------- 卡片
+    def _style_chrome(self) -> None:
+        """页头 + 页脚固定深色（不随主题变），按第一张图的标准来"""
+        nav = self.findChild(QFrame, "NavBar")
+        if nav is not None:
+            nav.setStyleSheet(T.fixed_qss(f"""
+QFrame#NavBar {{ background: {T.CHROME_BG}; border-bottom: 1px solid {T.CHROME_LINE}; }}
+QLabel#SettingTitle {{ color: {T.CHROME_TITLE}; font-weight: 800; }}
+QLabel#SettingSub {{ color: {T.CHROME_SUB}; }}
+QLabel#Badge {{
+    color: {T.CHROME_BADGE_TEXT}; background: #FFFFFF;
+    border: none; border-radius: 8px;
+    padding: 3px 10px; font-weight: 600;
+}}
+"""))
+        footer = self.widget_footer
+        if footer is not None:
+            footer.setStyleSheet(T.fixed_qss(f"""
+QWidget#FooterBar {{ background: {T.CHROME_BG}; border-top: 1px solid {T.CHROME_LINE}; }}
+QLabel#FooterState {{ color: {T.CHROME_SUB}; }}
+QPushButton {{
+    background: #232A38; color: #DCE2EE;
+    border: 1px solid #2E3647; border-radius: 8px;
+    padding: 7px 14px;
+}}
+QPushButton:hover {{ border-color: #5B7DF0; color: #FFFFFF; }}
+QPushButton#Ghost {{ background: transparent; color: #C7D1E3; }}
+QPushButton#Primary {{
+    background: #3B5BDB; color: #FFFFFF; border: none; font-weight: 700;
+}}
+QPushButton#Primary:hover {{ background: #5B7DF0; }}
+"""))
     def _card(self, title: str):
         """白底圆角卡片，标题放进卡片内部（不再像 QGroupBox 那样压在边框上）"""
         card = QFrame()
@@ -445,16 +477,13 @@ class PageSetting(QWidget):
         # 卡片边框：透明的白，深浅主题各一档浓度
         border_soft = ("rgba(255,255,255,0.72)" if T.current_mode() == "light"
                        else "rgba(255,255,255,0.26)")
-        # 自定义深色底（纯色/渐变/照片）时，页头文字自动转浅，免得白卡片外一片黑字
-        st = T.current_settings()
-        dark_bg = (str(st.get("bg_mode") or "theme") in ("solid", "gradient", "image")
-                   and _luma(str(st.get("bg_color1") or "")) < 0.45)
-        head_text = "#ECEFF4" if dark_bg else c["text"]
-        head_sub = "#A9B2C4" if dark_bg else c["muted"]
-        nav_bg = "#14181F" if dark_bg else c["card"]
+        # 页头/页脚统一用固定深色（第一张图的标准），不随主题或背景变
+        head_text = T.CHROME_TITLE
+        head_sub = T.CHROME_SUB
+        nav_bg = T.CHROME_BG
         qss = f"""/* themed */
 QWidget#PageSetting, QWidget#SettingContent {{ background: {c['page']}; }}
-QFrame#NavBar {{ background: {nav_bg}; border-bottom: 1px solid {c['border']}; }}
+QFrame#NavBar {{ background: {nav_bg}; border-bottom: 1px solid {T.CHROME_LINE}; }}
 QScrollArea {{ background: {c['page']}; border: none; }}
 QLabel#SettingTitle {{ color: {head_text}; font-size: {pt + 9}px; font-weight: 800; }}
 QLabel#SettingSub {{ color: {head_sub}; font-size: {pt - 1}px; }}
@@ -476,7 +505,7 @@ QLabel#CardTitle {{
     color: {c['text']}; font-size: {pt + 1}px; font-weight: 700;
     padding: 0px 0px 2px 0px;
 }}
-QWidget#FooterBar {{ background: {c['card2']}; border-top: 1px solid {c['border']}; }}
+QWidget#FooterBar {{ background: {T.CHROME_BG}; border-top: 1px solid {T.CHROME_LINE}; }}
 QLineEdit#Path {{
     background: {c['field']}; color: {c['muted']};
     border: 1px solid {c['border']}; border-radius: 8px;
@@ -528,6 +557,7 @@ QSlider::handle:horizontal {{
 }}
 """
         self.setStyleSheet(qss)
+        self._style_chrome()
 
     def _arrow_url(self) -> str:
         """下拉箭头图标（QSS 里只能用图片，缺了就补一个）"""
