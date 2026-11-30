@@ -199,6 +199,11 @@ class Sidebar(QFrame):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
+        try:                                   # 直接实例化 MainWindow 时也能用上新提示框
+            from core import dialogs as _dialogs
+            _dialogs.install()
+        except Exception:
+            pass
         if not is_admin():
             elevate()
 
@@ -344,6 +349,13 @@ def run() -> int:
     - 没有实例 -> 自己占住本地管道，正常开窗
     """
     app = QApplication(sys.argv)
+
+    # ---- 提示框：全部换成圆角卡片样式（必须在任何弹窗出现之前装）
+    try:
+        from core import dialogs as _dialogs
+        _dialogs.install()
+    except Exception:
+        pass
 
     # ---- 外观：先装好主题钩子，再建任何窗口，这样代理页/菜单页的深色样式能整体换成浅色
     settings = {}

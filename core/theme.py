@@ -391,6 +391,21 @@ QScrollBar::handle:horizontal {{
 }}
 QMessageBox {{ background: {c['card']}; }}
 QMessageBox QLabel {{ color: {c['text']}; }}
+QDialog {{ background: {c['card']}; }}
+QColorDialog {{ background: {c['card']}; }}
+QColorDialog QLabel {{ color: {c['text']}; background: transparent; }}
+QColorDialog QLineEdit, QColorDialog QSpinBox {{
+    background: {c['field']}; color: {c['text']};
+    border: 1px solid {c['border2']}; border-radius: 6px; padding: 3px 6px;
+}}
+QColorDialog QPushButton {{
+    background: {c['field']}; color: {c['text']};
+    border: 1px solid {c['border2']}; border-radius: 7px; padding: 4px 14px;
+}}
+QColorDialog QPushButton:hover {{ border-color: {c['accent2']}; }}
+QColorDialog QPushButton:default {{
+    background: {c['accent']}; color: {c['accent_text']}; border: none;
+}}
 QMenu {{ background: {c['card']}; color: {c['text']}; border: 1px solid {c['border']}; }}
 """
 
