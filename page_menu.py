@@ -1,16 +1,30 @@
 # -*- coding: utf-8 -*-
+"""靶场导航页。
+
+- 菜单 / 列表 / 详情三屏，含「其他靶场」自定义增删改
+- 本地靶场一键配置：一键起环境 → 打开浏览器 → 关闭后自动还原（引擎在 core/local_lab.py）
+- 配色走 core/theme 的调色板，浅色/深色切换即时生效；页头固定深色条，不跟主题变
+"""
+from __future__ import annotations
+
 import json
 import os
+
 from PySide6.QtCore import Qt, QUrl, Signal, QSize, QByteArray
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QAction
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QWidget, QLabel, QVBoxLayout, QHBoxLayout,
-                               QPushButton, QListWidget, QListWidgetItem, QStackedWidget,
-                               QTextBrowser, QFrame, QLineEdit, QApplication, QDialog,
-                               QFormLayout, QDialogButtonBox, QTextEdit, QMessageBox, QComboBox)
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout,
+                               QLabel, QLineEdit, QListWidget, QListWidgetItem,
+                               QPushButton, QStackedWidget, QTextBrowser, QTextEdit,
+                               QToolButton, QVBoxLayout, QWidget)
 
-CUSTOM_FILE = "custom_target.json"
+from core import dialogs
+from core.config import app_dir
 
+CUSTOM_FILE = app_dir() / "custom_target.json"
+
+
+# ---------------------------------------------------------------- 图标
 def svg_to_icon(svg_str: str, size=(28, 28)) -> QIcon:
     renderer = QSvgRenderer(QByteArray(svg_str.encode("utf-8")))
     pix = QPixmap(*size)
@@ -20,6 +34,7 @@ def svg_to_icon(svg_str: str, size=(28, 28)) -> QIcon:
     renderer.render(painter)
     painter.end()
     return QIcon(pix)
+
 
 SVG_CN = """
 <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -40,256 +55,418 @@ SVG_LOCAL = """
 </svg>
 """
 
+# ---------------------------------------------------------------- 数据
 RANGE_DATA = {
     "国内靶场": {
         "subtitle": "国内普通网络可直接访问（8 个）",
         "items": [
-            {"name": "攻防世界 XCTF", "url": "https://adworld.xctf.org.cn/", "difficulty":"入门", "content": "全网最适合新手入门的综合 CTF 靶场，题目覆盖Web、Pwn、Crypto、Misc等方向，配套大量教程，适合零基础入门。"},
-            {"name": "CTFSHOW", "url": "https://ctf.show/", "difficulty":"中等", "content": "主打 Web 安全漏洞实战练习，题目按难度梯度划分，更新速度快，适合系统学习Web漏洞。"},
-            {"name": "BUUCTF", "url": "https://buuoj.cn/", "difficulty":"中等", "content": "专注 CTF 历年赛事真题复现，汇集大量国内外CTF真题，适合刷真题、备战比赛。"},
-            {"name": "Bugku CTF", "url": "https://ctf.bugku.com/", "difficulty":"入门", "content": "入门门槛极低的综合靶场，题目简单友好，适合刚接触CTF的新手练手。"},
-            {"name": "CTFHub", "url": "https://www.ctfhub.com/", "difficulty":"入门", "content": "模块化体系化学习平台，按漏洞类型分类，适合定向学习某一类漏洞。"},
-            {"name": "NSSCTF", "url": "https://www.nssctf.cn/", "difficulty":"中等", "content": "国内主流 CTF 社区靶场，有大量原创题目，社区氛围活跃。"},
-            {"name": "VulnStack 红日靶场", "url": "http://vulnstack.qiyuanxuetang.net/vuln/", "difficulty":"高阶", "content": "专注内网渗透与红队实战，多台机器组成内网环境，学习横向移动、权限维持等红队技术。"},
-            {"name": "玄域靶场", "url": "https://www.shangsec.com/#/", "difficulty":"中等", "content": "涵盖 Web 安全、APP 逆向、接口安全等场景，偏向企业实战场景。"},
+            {"name": "攻防世界 XCTF", "url": "https://adworld.xctf.org.cn/", "difficulty": "入门", "content": "全网最适合新手入门的综合 CTF 靶场，题目覆盖Web、Pwn、Crypto、Misc等方向，配套大量教程，适合零基础入门。"},
+            {"name": "CTFSHOW", "url": "https://ctf.show/", "difficulty": "中等", "content": "主打 Web 安全漏洞实战练习，题目按难度梯度划分，更新速度快，适合系统学习Web漏洞。"},
+            {"name": "BUUCTF", "url": "https://buuoj.cn/", "difficulty": "中等", "content": "专注 CTF 历年赛事真题复现，汇集大量国内外CTF真题，适合刷真题、备战比赛。"},
+            {"name": "Bugku CTF", "url": "https://ctf.bugku.com/", "difficulty": "入门", "content": "入门门槛极低的综合靶场，题目简单友好，适合刚接触CTF的新手练手。"},
+            {"name": "CTFHub", "url": "https://www.ctfhub.com/", "difficulty": "入门", "content": "模块化体系化学习平台，按漏洞类型分类，适合定向学习某一类漏洞。"},
+            {"name": "NSSCTF", "url": "https://www.nssctf.cn/", "difficulty": "中等", "content": "国内主流 CTF 社区靶场，有大量原创题目，社区氛围活跃。"},
+            {"name": "VulnStack 红日靶场", "url": "http://vulnstack.qiyuanxuetang.net/vuln/", "difficulty": "高阶", "content": "专注内网渗透与红队实战，多台机器组成内网环境，学习横向移动、权限维持等红队技术。"},
+            {"name": "玄域靶场", "url": "https://www.shangsec.com/#/", "difficulty": "中等", "content": "涵盖 Web 安全、APP 逆向、接口安全等场景，偏向企业实战场景。"},
         ],
     },
     "国外靶场": {
         "subtitle": "国内常规网络无法直连（7 个，需代理访问）",
         "items": [
-            {"name": "PortSwigger Web Security Academy", "url": "https://portswigger.net/web-security", "difficulty":"中等", "content": "全球 Web 安全标杆教学靶场，由BurpSuite厂商出品，覆盖几乎所有主流Web漏洞，理论+实操结合。"},
-            {"name": "TryHackMe", "url": "https://tryhackme.com/", "difficulty":"入门", "content": "沉浸式引导式学习平台，房间式靶机，图文引导，适合入门渗透测试。"},
-            {"name": "Hack The Box", "url": "https://www.hackthebox.com/", "difficulty":"高阶", "content": "国际顶级实战渗透靶场，靶机贴近真实服务器，难度偏高，适合进阶渗透学习者。"},
-            {"name": "picoCTF", "url": "https://picoctf.org/", "difficulty":"入门", "content": "面向初学者的国际公益 CTF 靶场，题目趣味强，适合新手接触CTF。"},
-            {"name": "OverTheWire", "url": "https://overthewire.org/", "difficulty":"入门", "content": "主打 Linux 安全基础训练，以命令行闯关形式，锻炼Linux基础与系统安全。"},
-            {"name": "PentesterLab", "url": "https://pentesterlab.com/", "difficulty":"中等", "content": "聚焦真实 CVE 漏洞复现与代码审计，适合学习真实漏洞利用。"},
-            {"name": "Hacker101 CTF", "url": "https://ctf.hacker101.com/", "difficulty":"中等", "content": "偏向漏洞赏金挖洞方向，适合学习赏金猎人思路。"},
+            {"name": "PortSwigger Web Security Academy", "url": "https://portswigger.net/web-security", "difficulty": "中等", "content": "全球 Web 安全标杆教学靶场，由BurpSuite厂商出品，覆盖几乎所有主流Web漏洞，理论+实操结合。"},
+            {"name": "TryHackMe", "url": "https://tryhackme.com/", "difficulty": "入门", "content": "沉浸式引导式学习平台，房间式靶机，图文引导，适合入门渗透测试。"},
+            {"name": "Hack The Box", "url": "https://www.hackthebox.com/", "difficulty": "高阶", "content": "国际顶级实战渗透靶场，靶机贴近真实服务器，难度偏高，适合进阶渗透学习者。"},
+            {"name": "picoCTF", "url": "https://picoctf.org/", "difficulty": "入门", "content": "面向初学者的国际公益 CTF 靶场，题目趣味强，适合新手接触CTF。"},
+            {"name": "OverTheWire", "url": "https://overthewire.org/", "difficulty": "入门", "content": "主打 Linux 安全基础训练，以命令行闯关形式，锻炼Linux基础与系统安全。"},
+            {"name": "PentesterLab", "url": "https://pentesterlab.com/", "difficulty": "中等", "content": "聚焦真实 CVE 漏洞复现与代码审计，适合学习真实漏洞利用。"},
+            {"name": "Hacker101 CTF", "url": "https://ctf.hacker101.com/", "difficulty": "中等", "content": "偏向漏洞赏金挖洞方向，适合学习赏金猎人思路。"},
         ],
     },
     "本地靶场": {
-        "subtitle": "需本地搭建环境运行",
+        "subtitle": "需本地搭建环境运行（可一键配置，退出后自动还原）",
         "items": [
-            {"name": "DVWA", "url": "http://127.0.0.1/dvwa", "difficulty": "入门", "content": "OWASP Top10 全套漏洞靶场，分 Low / Medium / High 难度，覆盖 SQL 注入、XSS、文件上传、命令注入等"},
-            {"name": "Pikachu（皮卡丘）", "url": "http://127.0.0.1/pikachu", "difficulty": "入门", "content": "中文界面，漏洞种类更全：越权、SSRF、反序列化、XXE、SQL 注入、XSS 等"},
-            {"name": "SQLi-Labs", "url": "http://127.0.0.1/sqlilabs", "difficulty": "中等", "content": "专攻 SQL 注入，共 65 关，从基础注入到盲注、堆叠注入"},
-            {"name": "Upload-Labs", "url": "http://127.0.0.1/upload-labs", "difficulty": "中等", "content": "21 关，只练文件上传漏洞"},
-            {"name": "XSS-Labs", "url": "http://127.0.0.1/xss-labs", "difficulty": "中等", "content": "专门练习 XSS 跨站脚本，分反射型、存储型、DOM 型"},
-            {"name": "OWASP Juice Shop", "url": "http://127.0.0.1:3000", "difficulty": "中等", "content": "现代化前端综合靶场，模拟商城站点，覆盖 JS、前端及多种现代漏洞"}
-        ]
+            {"name": "DVWA", "url": "http://127.0.0.1/dvwa/", "difficulty": "入门", "lab": "dvwa",
+             "content": "OWASP Top10 全套漏洞靶场，分 Low / Medium / High 难度，覆盖 SQL 注入、XSS、文件上传、命令注入等。"},
+            {"name": "Pikachu（皮卡丘）", "url": "http://127.0.0.1/pikachu/", "difficulty": "入门", "lab": "pikachu",
+             "content": "中文界面，漏洞种类更全：越权、SSRF、反序列化、XXE、SQL 注入、XSS 等。"},
+            {"name": "SQLi-Labs", "url": "http://127.0.0.1/sqlilabs/", "difficulty": "中等", "lab": "sqli",
+             "content": "专攻 SQL 注入，共 65 关，从基础注入到盲注、堆叠注入。"},
+            {"name": "Upload-Labs", "url": "http://127.0.0.1/upload-labs/", "difficulty": "中等", "lab": "upload",
+             "content": "21 关，只练文件上传漏洞。"},
+            {"name": "XSS-Labs", "url": "http://127.0.0.1/xss-labs/", "difficulty": "中等", "lab": "xss",
+             "content": "专门练习 XSS 跨站脚本，分反射型、存储型、DOM 型。"},
+            {"name": "OWASP Juice Shop", "url": "http://127.0.0.1:3000/", "difficulty": "中等", "lab": "juice",
+             "content": "现代化前端综合靶场，模拟商城站点，覆盖 JS、前端及多种现代漏洞。"},
+        ],
     },
     "其他靶场": {
-        "subtitle": "自定义靶场，可自行添加修改",
-        "items": []
-    }
+        "subtitle": "自定义靶场，可自行添加修改（填了启动命令也能一键启动）",
+        "items": [],
+    },
 }
 
-STYLE = """
-QWidget#PageMenu {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 #0B0D12, stop:1 #111419);
-}
-QFrame#NavBar {
-    background: rgba(23, 27, 35, 0.92);
-    border-bottom: 1px solid #242A37;
-}
-QLabel#NavTitle {
-    font-size: 17px;
-    font-weight: 700;
-    color: #F5F7FA;
-    letter-spacing: 0.5px;
-}
-QLabel#PageHint {
-    font-size: 13px;
-    color: #8A94A6;
-}
-QLineEdit#SearchEdit{
-    background:#171B23;
-    border:1px solid #242A37;
-    border-radius:10px;
-    padding:10px 14px;
-    color:#ECEFF4;
-    font-size:14px;
-}
-QLineEdit#SearchEdit:focus{
-    border:1px solid #7A9BFF;
-}
-QPushButton#MenuButton {
-    font-size: 16px;
-    font-weight: 600;
-    color: #ECEFF4;
-    text-align: left;
-    padding: 22px 28px;
-    background: #171B23;
-    border: 1px solid #242A37;
+
+# ---------------------------------------------------------------- 样式
+def page_qss(c: dict) -> str:
+    return f"""/* themed */
+QWidget#PageMenu {{ background: {c['page']}; }}
+QLabel#PageHint {{ color: {c['muted']}; font-size: 13px; background: transparent; }}
+QLabel#EmptyTip {{ color: {c['muted']}; font-size: 14px; }}
+QLineEdit#SearchEdit {{
+    background: {c['field']}; border: 1px solid {c['border']};
+    border-radius: 10px; padding: 10px 14px; color: {c['text']};
+    font-size: 14px; selection-background-color: {c['accent']};
+}}
+QLineEdit#SearchEdit:focus {{ border: 1px solid {c['accent2']}; }}
+QPushButton#MenuButton {{
+    font-size: 16px; font-weight: 600; color: {c['text']}; text-align: left;
+    padding: 22px 28px; background: {c['card']}; border: 1px solid {c['border']};
     border-radius: 14px;
-}
-QPushButton#MenuButton:hover {
-    border: 1px solid #7A9BFF;
-    background: #1C2130;
-}
-QPushButton#MenuButton:pressed {
-    background: #222838;
-    border: 1px solid #5078E8;
-}
-QPushButton#BackButton {
-    font-size: 14px;
-    font-weight: 600;
-    color: #7A9BFF;
-    background: transparent;
-    border: none;
-    padding: 6px 10px;
-}
-QPushButton#BackButton:hover {
-    color: #A5BCFF;
-}
-QListWidget {
-    background: #171B23;
-    border: 1px solid #242A37;
-    border-radius: 14px;
-    padding:10px;
-    outline: none;
-    font-size: 15px;
-    color: #ECEFF4;
-}
-QListWidget::item {
-    padding: 0px;
-    border-radius: 10px;
-    color: #D8DEE8;
-}
-QListWidget::item:hover {
-    background: #1E2433;
-}
-QListWidget::item:selected {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                stop:0 #3B5BDB, stop:1 #5B7DF0);
-    color: #FFFFFF;
-}
-QScrollBar:vertical {
-    width:8px;
-    background:#171B23;
-    margin:0px;
-}
-QScrollBar::handle:vertical {
-    background:#343B4B;
-    border-radius:4px;
-    min-height:20px;
-}
-QScrollBar::handle:vertical:hover{
-    background:#525B70;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height:0px;
-}
-QTextBrowser {
-    background: #171B23;
-    border: 1px solid #242A37;
-    border-radius: 14px;
-    padding: 22px;
-    font-size: 15px;
-    color: #ECEFF4;
-    selection-background-color: #3B5BDB;
-}
-QPushButton#PrimaryButton {
-    font-size: 14px;
-    font-weight: 700;
-    color: #FFFFFF;
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                stop:0 #3B5BDB, stop:1 #5B7DF0);
-    border: none;
-    border-radius: 10px;
+}}
+QPushButton#MenuButton:hover {{ border: 1px solid {c['accent2']}; background: {c['card2']}; }}
+QPushButton#MenuButton:pressed {{ background: {c['field']}; }}
+QPushButton#BackButton {{
+    font-size: 14px; font-weight: 600; color: #7A9BFF; background: transparent;
+    border: none; padding: 6px 10px;
+}}
+QPushButton#BackButton:hover {{ color: #A5BCFF; }}
+QListWidget {{
+    background: {c['card']}; border: 1px solid {c['border']}; border-radius: 14px;
+    padding: 10px; outline: none; font-size: 15px; color: {c['text']};
+}}
+QListWidget::item {{ padding: 0; border-radius: 10px; color: {c['text2']}; }}
+QListWidget::item:hover {{ background: {c['card2']}; }}
+QListWidget::item:selected {{ background: {c['accent']}; color: {c['accent_text']}; }}
+QScrollBar:vertical {{ width: 8px; background: transparent; margin: 0; }}
+QScrollBar::handle:vertical {{ background: {c['border2']}; border-radius: 4px; min-height: 20px; }}
+QScrollBar::handle:vertical:hover {{ background: {c['accent2']}; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QTextBrowser {{
+    background: {c['card']}; border: 1px solid {c['border']}; border-radius: 14px;
+    padding: 22px; font-size: 15px; color: {c['text']};
+    selection-background-color: {c['accent']};
+}}
+QPushButton#PrimaryButton {{
+    font-size: 14px; font-weight: 700; color: {c['accent_text']};
+    background: {c['accent']}; border: none; border-radius: 10px; padding: 12px 20px;
+}}
+QPushButton#PrimaryButton:hover {{ background: {c['accent2']}; }}
+QPushButton#PrimaryButton:disabled {{ background: {c['border']}; color: {c['muted']}; }}
+QPushButton#SecondaryButton {{
+    font-size: 14px; font-weight: 600; color: {c['text']};
+    background: {c['field']}; border: 1px solid {c['border']}; border-radius: 10px;
     padding: 12px 20px;
-}
-QPushButton#PrimaryButton:hover {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                stop:0 #4567F0, stop:1 #6B8AFF);
-}
-QPushButton#PrimaryButton:pressed {
-    background: #2F4BC7;
-}
-QPushButton#SecondaryButton{
-    font-size:14px;
-    font-weight:600;
-    color:#ECEFF4;
-    background:#242A37;
-    border:none;
-    border-radius:10px;
-    padding:12px 20px;
-}
-QPushButton#SecondaryButton:hover{
-    background:#2F3646;
-}
-QPushButton#SecondaryButton:pressed{
-    background:#384052;
-}
+}}
+QPushButton#SecondaryButton:hover {{ border-color: {c['accent2']}; }}
+QPushButton#SecondaryButton:disabled {{ color: {c['muted']}; }}
+QLabel#LabStatus {{ font-size: 13px; color: {c['muted']}; background: transparent; }}
 """
 
-# 添加/编辑靶场弹窗，难度改为下拉QComboBox
+
+def _nav_qss() -> str:
+    from core import theme as T
+    return T.fixed_qss(f"""
+QFrame#NavBar {{ background: {T.CHROME_BG}; border-bottom: 1px solid {T.CHROME_LINE}; }}
+QLabel#NavTitle {{ color: {T.CHROME_TITLE}; font-size: 17px; font-weight: 700; letter-spacing: 0.5px; }}
+QPushButton#BackButton {{ color: #7A9BFF; background: transparent; border: none; padding: 6px 10px; }}
+QPushButton#BackButton:hover {{ color: #A5BCFF; }}
+""")
+
+
+def _arrow_url() -> str:
+    """下拉箭头图标（QSS 只能用图片，缺了就写一个）"""
+    p = app_dir() / "assets" / "chevron_down.svg"
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if not p.exists():
+            p.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8" '
+                'viewBox="0 0 12 8"><path d="M1.2 1.6 L6 6.4 L10.8 1.6" fill="none" '
+                'stroke="#8B93A7" stroke-width="1.8" stroke-linecap="round"/></svg>',
+                encoding="utf-8")
+    except Exception:
+        pass
+    return str(p).replace("\\", "/")
+
+
+# ---------------------------------------------------------------- 添加/编辑靶场弹窗
 class AddTargetDialog(QDialog):
+    """添加 / 编辑自定义靶场：无边框圆角卡片，字段带说明，本地服务可填启动命令。"""
+
     def __init__(self, data=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("添加靶场" if data is None else "编辑靶场")
-        self.resize(420,340)
+        from core import theme as T
+        c = T.palette()
+        self._c = c
         self.data = data
-        form = QFormLayout()
+        self._drag_at = None
+        self._result: dict = {}
+
+        self.setWindowFlags(Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setModal(True)
+        self.setObjectName("AddRoot")
+        self.setWindowTitle("添加靶场" if data is None else "编辑靶场")
+        self.setMinimumWidth(520)
+        self.setStyleSheet(T.fixed_qss("QDialog#AddRoot { background: transparent; }"))
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 18, 18, 18)
+
+        card = QFrame()
+        card.setObjectName("AddCard")
+        card.setStyleSheet(T.fixed_qss(f"""
+QFrame#AddCard {{ background: {c['card']}; border: 1px solid {c['border']}; border-radius: 14px; }}
+QLabel {{ color: {c['text']}; background: transparent; }}
+QLabel#DlgTitle {{ font-size: 15px; font-weight: 700; }}
+QLabel#DlgSub {{ color: {c['muted']}; font-size: 12px; }}
+QLabel#FieldLabel {{ color: {c['text2']}; font-size: 12px; }}
+QLabel#ErrTip {{ color: {c['error']}; font-size: 12px; }}
+QLabel#SectionTip {{ color: {c['muted']}; font-size: 12px; }}
+QLineEdit, QComboBox, QTextEdit {{
+    background: {c['field']}; color: {c['text']}; border: 1px solid {c['border']};
+    border-radius: 9px; padding: 8px 10px; font-size: 13px;
+    selection-background-color: {c['accent']};
+}}
+QLineEdit:focus, QTextEdit:focus, QComboBox:focus {{ border: 1px solid {c['accent2']}; }}
+QComboBox QAbstractItemView {{ background: {c['card']}; color: {c['text']}; border: 1px solid {c['border']}; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ image: url("{_arrow_url()}"); width: 11px; height: 7px; }}
+QPushButton#DlgPrimary {{
+    background: {c['accent']}; color: {c['accent_text']}; border: none;
+    border-radius: 9px; font-size: 13px; font-weight: 600; padding: 9px 22px;
+}}
+QPushButton#DlgPrimary:hover {{ background: {c['accent2']}; }}
+QPushButton#DlgGhost {{
+    background: {c['field']}; color: {c['text2']}; border: 1px solid {c['border2']};
+    border-radius: 9px; font-size: 13px; padding: 9px 18px;
+}}
+QPushButton#DlgGhost:hover {{ border-color: {c['accent2']}; color: {c['text']}; }}
+QToolButton {{ background: transparent; border: none; color: {c['muted']}; font-size: 15px; }}
+QToolButton:hover {{ color: {c['error']}; }}
+QFrame#HLine {{ background: {c['border']}; border: none; }}
+"""))
+        outer.addWidget(card)
+
+        body = QVBoxLayout(card)
+        body.setContentsMargins(20, 16, 18, 16)
+        body.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(8)
+        title = QLabel("添加靶场" if data is None else "编辑靶场")
+        title.setObjectName("DlgTitle")
+        head.addWidget(title)
+        head.addStretch()
+        close_btn = QToolButton()
+        close_btn.setText("×")
+        close_btn.setCursor(Qt.PointingHandCursor)
+        close_btn.clicked.connect(self.reject)
+        head.addWidget(close_btn)
+        body.addLayout(head)
+
+        sub = QLabel("名称和链接必填；本地靶场可以顺手填启动命令，之后在详情页一键起环境。")
+        sub.setObjectName("DlgSub")
+        sub.setWordWrap(True)
+        body.addWidget(sub)
+
+        line = QFrame()
+        line.setObjectName("HLine")
+        line.setFixedHeight(1)
+        body.addWidget(line)
+
+        def field(label: str, widget, hint: str = "") -> None:
+            lab = QLabel(label)
+            lab.setObjectName("FieldLabel")
+            body.addWidget(lab)
+            body.addWidget(widget)
+            if hint:
+                h = QLabel(hint)
+                h.setObjectName("SectionTip")
+                h.setWordWrap(True)
+                body.addWidget(h)
+
         self.ed_name = QLineEdit()
+        self.ed_name.setPlaceholderText("例如：我的 DVWA 靶场")
+        field("名称", self.ed_name)
+
         self.ed_url = QLineEdit()
+        self.ed_url.setPlaceholderText("http://127.0.0.1:8080/ 或 https://…")
+        field("链接", self.ed_url)
+
         self.cb_diff = QComboBox()
         self.cb_diff.addItems(["入门", "中等", "高阶", "自定义"])
+        field("难度", self.cb_diff)
+
         self.ed_content = QTextEdit()
+        self.ed_content.setPlaceholderText("一句话说明这个靶场练什么（可留空）")
+        self.ed_content.setFixedHeight(74)
+        field("介绍", self.ed_content)
+
+        sec = QLabel("本地服务（可选）——填了就能一键启动 / 退出自动还原")
+        sec.setObjectName("FieldLabel")
+        body.addWidget(sec)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.ed_port = QLineEdit()
+        self.ed_port.setPlaceholderText("端口，如 8080")
+        self.ed_port.setFixedWidth(120)
+        self.ed_start = QLineEdit()
+        self.ed_start.setPlaceholderText("启动命令，如 php -S 127.0.0.1:8080 -t D:\\labs\\dvwa")
+        self.ed_stop = QLineEdit()
+        self.ed_stop.setPlaceholderText("停止命令（可留空，默认结束进程）")
+        body.addWidget(self.ed_start)
+        row.addWidget(self.ed_port, 0)
+        row.addWidget(self.ed_stop, 1)
+        body.addLayout(row)
+
+        self.err = QLabel("")
+        self.err.setObjectName("ErrTip")
+        self.err.setWordWrap(True)
+        self.err.hide()
+        body.addWidget(self.err)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        cancel = QPushButton("取消")
+        cancel.setObjectName("DlgGhost")
+        cancel.setCursor(Qt.PointingHandCursor)
+        cancel.clicked.connect(self.reject)
+        ok = QPushButton("保存")
+        ok.setObjectName("DlgPrimary")
+        ok.setCursor(Qt.PointingHandCursor)
+        ok.setDefault(True)
+        ok.clicked.connect(self._on_ok)
+        btns.addWidget(cancel)
+        btns.addWidget(ok)
+        body.addLayout(btns)
 
         if data:
-            self.ed_name.setText(data["name"])
-            self.ed_url.setText(data["url"])
-            idx = self.cb_diff.findText(data["difficulty"])
-            if idx >=0:
+            self.ed_name.setText(data.get("name", ""))
+            self.ed_url.setText(data.get("url", ""))
+            idx = self.cb_diff.findText(data.get("difficulty", ""))
+            if idx >= 0:
                 self.cb_diff.setCurrentIndex(idx)
             else:
                 self.cb_diff.setCurrentText("自定义")
-            self.ed_content.setText(data["content"])
+            self.ed_content.setText(data.get("content", ""))
+            if data.get("port"):
+                self.ed_port.setText(str(data["port"]))
+            self.ed_start.setText(data.get("start_cmd", "") or "")
+            self.ed_stop.setText(data.get("stop_cmd", "") or "")
 
-        form.addRow("名称：", self.ed_name)
-        form.addRow("链接：", self.ed_url)
-        form.addRow("难度：", self.cb_diff)
-        form.addRow("介绍：", self.ed_content)
+        self.adjustSize()
 
-        btns = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        btns.accepted.connect(self.accept)
-        btns.rejected.connect(self.reject)
+    # ---- 交互
+    def paintEvent(self, ev):  # noqa: N802
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QPainterPath
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        card = QRectF(self.rect()).adjusted(18.0, 18.0, -18.0, -18.0)
+        for i in range(12, 0, -1):
+            spread = i * 0.55
+            rect = QRectF(card.left() - spread, card.top() - spread + i * 0.5,
+                          card.width() + spread * 2, card.height() + spread * 2)
+            outer = QPainterPath()
+            outer.addRoundedRect(rect, 14.0 + spread * 0.7, 14.0 + spread * 0.7)
+            inner = QPainterPath()
+            inner.addRoundedRect(card, 14.0, 14.0)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, int(6 + 24 * (1 - i / 12.0))))
+            p.drawPath(outer.subtracted(inner))
+        p.end()
+        super().paintEvent(ev)
 
-        lay = QVBoxLayout()
-        lay.addLayout(form)
-        lay.addWidget(btns)
-        self.setLayout(lay)
+    def mousePressEvent(self, ev):  # noqa: N802
+        if ev.button() == Qt.LeftButton:
+            self._drag_at = ev.globalPosition().toPoint() - self.frameGeometry().topLeft()
+        super().mousePressEvent(ev)
 
-    def get_result(self):
-        return {
-            "name": self.ed_name.text().strip(),
-            "url": self.ed_url.text().strip(),
+    def mouseMoveEvent(self, ev):  # noqa: N802
+        if self._drag_at is not None and ev.buttons() & Qt.LeftButton:
+            self.move(ev.globalPosition().toPoint() - self._drag_at)
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):  # noqa: N802
+        self._drag_at = None
+        super().mouseReleaseEvent(ev)
+
+    def showEvent(self, ev):  # noqa: N802
+        super().showEvent(ev)
+        par = self.parentWidget()
+        if par is not None:
+            geo = par.window().frameGeometry()
+            self.move(max(geo.center().x() - self.width() // 2, 0),
+                      max(geo.center().y() - self.height() // 2, 0))
+
+    def _fail(self, text: str) -> None:
+        self.err.setText(text)
+        self.err.show()
+        self.adjustSize()
+
+    def _on_ok(self) -> None:
+        name = self.ed_name.text().strip()
+        url = self.ed_url.text().strip()
+        if not name:
+            self._fail("名称不能为空。")
+            return
+        if not url:
+            self._fail("链接不能为空，例如 http://127.0.0.1:8080/")
+            return
+        if not (url.startswith("http://") or url.startswith("https://")):
+            self._fail("链接要以 http:// 或 https:// 开头。")
+            return
+        port_text = self.ed_port.text().strip()
+        if port_text and not port_text.isdigit():
+            self._fail("端口要填数字，例如 8080。")
+            return
+        self._result = {
+            "name": name,
+            "url": url,
             "difficulty": self.cb_diff.currentText(),
-            "content": self.ed_content.toPlainText().strip()
+            "content": self.ed_content.toPlainText().strip(),
+            "port": int(port_text) if port_text else 0,
+            "start_cmd": self.ed_start.text().strip(),
+            "stop_cmd": self.ed_stop.text().strip(),
         }
+        self.accept()
+
+    def get_result(self) -> dict:
+        return dict(self._result)
 
 
+# ---------------------------------------------------------------- 页面
 class PageMenu(QWidget):
+    """靶场导航菜单页面，供主程序调用"""
     range_opened = Signal(str)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("PageMenu")
-        self.setStyleSheet(STYLE)
-        self._history = []
+        self._history: list = []
         self._current_url = ""
         self._current_category_info = None
+        self._current_item: dict | None = None
+        self._recipe: dict | None = None
+
         self.diff_color_map = {
-            "入门":"#5E8F73",
-            "中等":"#B58A44",
-            "高阶":"#8F5A54",
-            "自定义":"#626280"
+            "入门": "#5E8F73",
+            "中等": "#B58A44",
+            "高阶": "#8F5A54",
+            "自定义": "#626280",
         }
-        self.diff_order = {"入门":0,"中等":1,"高阶":2,"自定义":3}
+        self.diff_order = {"入门": 0, "中等": 1, "高阶": 2, "自定义": 3}
+
         self.load_custom()
+        self._apply_style()
+
         root_lay = QVBoxLayout(self)
         root_lay.setContentsMargins(0, 0, 0, 0)
         root_lay.setSpacing(0)
+
         nav = QFrame()
         nav.setObjectName("NavBar")
         nav.setFixedHeight(56)
@@ -305,35 +482,68 @@ class PageMenu(QWidget):
         nav_lay.addWidget(self.btn_back)
         nav_lay.addWidget(self.lab_title)
         nav_lay.addStretch()
+        nav.setStyleSheet(_nav_qss())
         root_lay.addWidget(nav)
+
         self.stack = QStackedWidget()
         root_lay.addWidget(self.stack)
-        self.stack.addWidget(self._build_home_page())    #0
-        self.stack.addWidget(self._build_list_page())    #1
-        self.stack.addWidget(self._build_detail_page())  #2
+        self.stack.addWidget(self._build_home_page())     # 0
+        self.stack.addWidget(self._build_list_page())     # 1
+        self.stack.addWidget(self._build_detail_page())   # 2
 
-    def load_custom(self):
-        if os.path.exists(CUSTOM_FILE):
-            try:
+        try:
+            from core import theme as T
+            T.register_restyler(self)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------ 主题
+    def _apply_style(self) -> None:
+        from core import theme as T
+        self.setStyleSheet(page_qss(T.palette()))
+
+    def apply_theme(self) -> None:
+        self._apply_style()
+        # 列表行是内联样式的控件，重建一遍最稳（保留当前搜索词）
+        if self.stack.currentIndex() == 1 and self._current_category_info:
+            kw = self.search_edit.text().strip()
+            if kw:
+                self._on_search_text_change(kw)
+            else:
+                self._render_list(self._current_category_info["items"], keep_empty=False)
+
+    def _nav_qss(self) -> str:
+        return _nav_qss()
+
+    # ------------------------------------------------------------ 持久化
+    def load_custom(self) -> None:
+        try:
+            if os.path.exists(CUSTOM_FILE):
                 with open(CUSTOM_FILE, "r", encoding="utf-8") as f:
-                    lst = json.load(f)
-                RANGE_DATA["其他靶场"]["items"] = lst
-            except Exception as e:
-                print("加载自定义靶场失败", e)
+                    RANGE_DATA["其他靶场"]["items"] = json.load(f) or []
+        except Exception as e:
+            print("加载自定义靶场失败", e)
 
-    def save_custom(self):
-        lst = RANGE_DATA["其他靶场"]["items"]
-        with open(CUSTOM_FILE, "w", encoding="utf-8") as f:
-            json.dump(lst, f, ensure_ascii=False, indent=2)
+    def save_custom(self) -> None:
+        try:
+            with open(CUSTOM_FILE, "w", encoding="utf-8") as f:
+                json.dump(RANGE_DATA["其他靶场"]["items"], f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print("保存自定义靶场失败", e)
 
-    def _build_home_page(self):
+    # ------------------------------------------------------------ 首页
+    def _build_home_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(40, 36, 40, 36)
         lay.setSpacing(18)
+
+        from core import theme as T
+        c = T.palette()
         tip_label = QLabel("选择靶场类型")
-        tip_label.setStyleSheet("color:#E4E7ED;font-size:15px;")
+        tip_label.setStyleSheet(f"color:{c['text2']};font-size:15px;background:transparent;")
         lay.addWidget(tip_label)
+
         self.menu_buttons = {}
         icon_map = {
             "国内靶场": svg_to_icon(SVG_CN),
@@ -345,38 +555,48 @@ class PageMenu(QWidget):
             btn.setText(f"{category}\n共 {len(info['items'])} 个靶场")
             btn.setObjectName("MenuButton")
             btn.setCursor(Qt.PointingHandCursor)
-            btn.setMinimumHeight(80)
+            btn.setMinimumHeight(72)
             if category in icon_map:
                 btn.setIcon(icon_map[category])
                 btn.setIconSize(QSize(28, 28))
-            btn.clicked.connect(lambda checked=False, c=category: self.show_list(c))
+            btn.clicked.connect(lambda checked=False, cc=category: self.show_list(cc))
             lay.addWidget(btn)
             self.menu_buttons[category] = btn
+
         lay.addStretch()
-        hint = QLabel("提示：国外靶场需自备网络代理环境，仅用于合法授权的安全学习。")
+        hint = QLabel("提示：国外靶场需自备网络代理环境；本地靶场可一键起环境，退出后自动还原。仅用于合法授权的安全学习。")
         hint.setObjectName("PageHint")
+        hint.setWordWrap(True)
         lay.addWidget(hint)
         return page
 
-    def _build_list_page(self):
+    # ------------------------------------------------------------ 列表页
+    def _build_list_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(40, 20, 40, 28)
         lay.setSpacing(12)
+
         self.lab_list_sub = QLabel()
         self.lab_list_sub.setObjectName("PageHint")
         lay.addWidget(self.lab_list_sub)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
         self.search_edit = QLineEdit()
         self.search_edit.setObjectName("SearchEdit")
         self.search_edit.setPlaceholderText("🔍 搜索靶场名称...")
         self.search_edit.textChanged.connect(self._on_search_text_change)
-        lay.addWidget(self.search_edit)
+        row.addWidget(self.search_edit, 1)
 
-        self.btn_add = QPushButton("➕ 添加靶场")
+        self.btn_add = QPushButton("＋ 添加靶场")
         self.btn_add.setObjectName("PrimaryButton")
+        self.btn_add.setCursor(Qt.PointingHandCursor)
         self.btn_add.clicked.connect(self.add_target)
+        self.btn_add.setFixedHeight(42)
         self.btn_add.hide()
-        lay.addWidget(self.btn_add)
+        row.addWidget(self.btn_add, 0)
+        lay.addLayout(row)
 
         self.list_widget = QListWidget()
         self.list_widget.setCursor(Qt.PointingHandCursor)
@@ -388,39 +608,72 @@ class PageMenu(QWidget):
         self.action_del.triggered.connect(self.del_target)
         self.list_widget.addAction(self.action_edit)
         self.list_widget.addAction(self.action_del)
-        lay.addWidget(self.list_widget)
+        lay.addWidget(self.list_widget, 1)
 
         self.empty_tip = QLabel("没有找到匹配的靶场")
+        self.empty_tip.setObjectName("EmptyTip")
         self.empty_tip.setAlignment(Qt.AlignCenter)
-        self.empty_tip.setStyleSheet("color:#8A94A6;font-size:14px;")
+        self.empty_tip.setWordWrap(True)
         self.empty_tip.hide()
         lay.addWidget(self.empty_tip)
         return page
 
-    def _build_detail_page(self):
+    # ------------------------------------------------------------ 详情页
+    def _build_detail_page(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.setContentsMargins(40, 20, 40, 28)
         lay.setSpacing(12)
+
         self.detail_view = QTextBrowser()
         self.detail_view.setOpenExternalLinks(False)
         lay.addWidget(self.detail_view, 1)
+
+        self.lab_status = QLabel("")
+        self.lab_status.setObjectName("LabStatus")
+        self.lab_status.setWordWrap(True)
+        self.lab_status.hide()
+        lay.addWidget(self.lab_status)
+
         bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self.btn_stop_lab = QPushButton("退出靶场并还原")
+        self.btn_stop_lab.setObjectName("SecondaryButton")
+        self.btn_stop_lab.setCursor(Qt.PointingHandCursor)
+        self.btn_stop_lab.clicked.connect(self._lab_stop)
+        self.btn_stop_lab.hide()
+        bottom.addWidget(self.btn_stop_lab)
         bottom.addStretch()
+
         self.btn_copy = QPushButton("复制链接")
         self.btn_copy.setObjectName("SecondaryButton")
         self.btn_copy.setCursor(Qt.PointingHandCursor)
         self.btn_copy.clicked.connect(self._copy_url_to_clipboard)
         bottom.addWidget(self.btn_copy)
+
+        self.btn_lab = QPushButton("一键配置环境")
+        self.btn_lab.setObjectName("PrimaryButton")
+        self.btn_lab.setCursor(Qt.PointingHandCursor)
+        self.btn_lab.clicked.connect(self._lab_start)
+        self.btn_lab.hide()
+        bottom.addWidget(self.btn_lab)
+
         self.btn_open = QPushButton("打开官网")
         self.btn_open.setObjectName("PrimaryButton")
         self.btn_open.setCursor(Qt.PointingHandCursor)
         self.btn_open.clicked.connect(self._open_current_url)
         bottom.addWidget(self.btn_open)
         lay.addLayout(bottom)
+
+        try:
+            from core import local_lab
+            local_lab.manager().changed.connect(self._on_lab_changed)
+        except Exception:
+            pass
         return page
 
-    def _goto(self, index, title, push=True):
+    # ------------------------------------------------------------ 导航
+    def _goto(self, index: int, title: str, push: bool = True) -> None:
         if push:
             self._history.append((self.stack.currentIndex(), self.lab_title.text()))
         self.stack.setCurrentIndex(index)
@@ -429,7 +682,7 @@ class PageMenu(QWidget):
         if index == 1:
             self.search_edit.clear()
 
-    def go_back(self):
+    def go_back(self) -> None:
         if not self._history:
             return
         index, title = self._history.pop()
@@ -437,147 +690,229 @@ class PageMenu(QWidget):
         self.lab_title.setText(title)
         self.btn_back.setVisible(bool(self._history))
 
-    def show_list(self, category):
+    # ------------------------------------------------------------ 列表渲染
+    def _row_widget(self, item: dict) -> QWidget:
+        from core import theme as T
+        c = T.palette()
+        w = QWidget()
+        w.setStyleSheet(T.fixed_qss("background: transparent;"))
+        w.setFixedHeight(48)
+        lay = QHBoxLayout(w)
+        lay.setContentsMargins(12, 0, 12, 0)
+        lay.setSpacing(10)
+        lay.setAlignment(Qt.AlignVCenter)
+
+        name_label = QLabel(item["name"])
+        name_label.setStyleSheet(T.fixed_qss(
+            f"color: {c['text2']}; font-size: 15px; background: transparent;"))
+        lay.addWidget(name_label, 0, Qt.AlignVCenter)
+
+        if item.get("lab") or item.get("start_cmd"):
+            tag_env = QLabel("本地")
+            tag_env.setFixedHeight(20)
+            tag_env.setStyleSheet(T.fixed_qss(
+                f"color: {c['warn']}; border: 1px solid {c['warn']}; border-radius: 10px;"
+                " padding: 0 8px; font-size: 11px; background: transparent;"))
+            lay.addWidget(tag_env, 0, Qt.AlignVCenter)
+
+        lay.addStretch()
+
+        diff = item.get("difficulty") or ""
+        if diff:
+            tag_label = QLabel(diff)
+            tag_label.setFixedHeight(22)
+            base = self.diff_color_map.get(diff, "#888888")
+            tag_label.setStyleSheet(T.fixed_qss(
+                f"background: {base}; color: #000000; padding: 0 10px;"
+                " border-radius: 11px; font-size: 13px; font-weight: bold;"))
+            lay.addWidget(tag_label, 0, Qt.AlignVCenter)
+        return w
+
+    def _render_list(self, items: list, keep_empty: bool = True) -> None:
+        self.list_widget.clear()
+        if not keep_empty:
+            self.empty_tip.hide()
+        ordered = sorted(items, key=lambda x: self.diff_order.get(x.get("difficulty", ""), 99))
+        for item in ordered:
+            li = QListWidgetItem()
+            li.setSizeHint(QSize(0, 50))
+            li.setData(Qt.UserRole, item)
+            self.list_widget.addItem(li)
+            self.list_widget.setItemWidget(li, self._row_widget(item))
+
+    def show_list(self, category: str) -> None:
         self.current_category_name = category
         info = RANGE_DATA[category]
         self._current_category_info = info
-        self.list_widget.clear()
         self.empty_tip.hide()
-        if category == "其他靶场":
-            self.btn_add.show()
-            self.action_edit.setVisible(True)
-            self.action_del.setVisible(True)
-        else:
-            self.btn_add.hide()
-            self.action_edit.setVisible(False)
-            self.action_del.setVisible(False)
 
-        sorted_items = sorted(info["items"], key=lambda x: self.diff_order.get(x.get("difficulty",""),99))
-        for item in sorted_items:
-            li = QListWidgetItem()
-            li.setSizeHint(QSize(0, 48))
-            w = QWidget()
-            lay = QHBoxLayout(w)
-            lay.setContentsMargins(10,4,10,4)
-            lay.setSpacing(12)
-            name_label = QLabel(item["name"])
-            name_label.setStyleSheet("color:#D8DEE8;font-size:15px;")
-            tag_label = QLabel(item["difficulty"])
-            c = self.diff_color_map.get(item["difficulty"],"#888888")
-            tag_label.setStyleSheet(f"""
-                background:{c};color:#000;
-                padding:3px 10px;
-                border-radius:14px;
-                font-size:13px;font-weight:bold;
-            """)
-            lay.addWidget(name_label)
-            lay.addStretch()
-            lay.addWidget(tag_label)
-            li.setData(Qt.UserRole, item)
-            self.list_widget.addItem(li)
-            self.list_widget.setItemWidget(li, w)
+        is_custom = category == "其他靶场"
+        self.btn_add.setVisible(is_custom)
+        self.action_edit.setVisible(is_custom)
+        self.action_del.setVisible(is_custom)
+
+        self._render_list(info["items"])
+        if not info["items"]:
+            self.empty_tip.setText("还没有自定义靶场 —— 点右上角「＋ 添加靶场」新建一个，"
+                                   "填上启动命令就能一键起环境。")
+            self.empty_tip.show()
         self.lab_list_sub.setText(info["subtitle"])
         self._goto(1, category)
 
-    def add_target(self):
+    def add_target(self) -> None:
         dlg = AddTargetDialog(parent=self)
         if dlg.exec():
             d = dlg.get_result()
-            if not d["name"]:
-                QMessageBox.warning(self,"提示","名称不能为空")
-                return
             RANGE_DATA["其他靶场"]["items"].append(d)
             self.save_custom()
             self.show_list("其他靶场")
 
-    def edit_target(self):
+    def edit_target(self) -> None:
         item = self.list_widget.currentItem()
-        if not item: return
+        if not item:
+            return
         data = item.data(Qt.UserRole)
         dlg = AddTargetDialog(data, parent=self)
         if dlg.exec():
             newd = dlg.get_result()
-            if not newd["name"]:
-                QMessageBox.warning(self,"提示","名称不能为空")
-                return
             lst = RANGE_DATA["其他靶场"]["items"]
-            idx = lst.index(data)
-            lst[idx] = newd
+            try:
+                lst[lst.index(data)] = newd
+            except ValueError:
+                return
             self.save_custom()
             self.show_list("其他靶场")
 
-    def del_target(self):
+    def del_target(self) -> None:
         item = self.list_widget.currentItem()
-        if not item: return
+        if not item:
+            return
         data = item.data(Qt.UserRole)
-        ret = QMessageBox.question(self,"确认删除",f"确定删除【{data['name']}】？")
-        if ret == QMessageBox.Yes:
+        if dialogs.ask(self, "确认删除", f"确定删除【{data['name']}】？"):
             RANGE_DATA["其他靶场"]["items"].remove(data)
             self.save_custom()
             self.show_list("其他靶场")
 
-    def _on_search_text_change(self, keyword: str):
+    def _on_search_text_change(self, keyword: str) -> None:
         if not self._current_category_info:
             return
         kw = keyword.lower().strip()
-        self.list_widget.clear()
-        self.empty_tip.hide()
-        matched_items = [i for i in self._current_category_info["items"] if kw in i["name"].lower()]
-        matched_items.sort(key=lambda x: self.diff_order.get(x.get("difficulty",""),99))
-        if not matched_items:
-            self.empty_tip.setVisible(True)
-            return
-        self.empty_tip.setVisible(False)
-        for item in matched_items:
-            li = QListWidgetItem()
-            li.setSizeHint(QSize(0, 48))
-            w = QWidget()
-            lay = QHBoxLayout(w)
-            lay.setContentsMargins(10,4,10,4)
-            lay.setSpacing(12)
-            name_label = QLabel(item["name"])
-            name_label.setStyleSheet("color:#D8DEE8;font-size:15px;")
-            tag_label = QLabel(item["difficulty"])
-            c = self.diff_color_map.get(item["difficulty"],"#888888")
-            tag_label.setStyleSheet(f"""
-                background:{c};color:#000;
-                padding:3px 10px;
-                border-radius:14px;
-                font-size:13px;font-weight:bold;
-            """)
-            lay.addWidget(name_label)
-            lay.addStretch()
-            lay.addWidget(tag_label)
-            li.setData(Qt.UserRole, item)
-            self.list_widget.addItem(li)
-            self.list_widget.setItemWidget(li, w)
+        matched = [i for i in self._current_category_info["items"]
+                   if kw in i["name"].lower()]
+        self._render_list(matched, keep_empty=False)
+        self.empty_tip.setVisible(not matched)
 
-    def _on_item_clicked(self, item):
+    def _on_item_clicked(self, item) -> None:
         data = item.data(Qt.UserRole)
         if data:
             self.show_detail(data)
 
-    def show_detail(self, data: dict):
+    # ------------------------------------------------------------ 详情
+    def show_detail(self, data: dict) -> None:
+        from core import theme as T
+        from core import local_lab
+        c = T.palette()
+        self._current_item = data
+        self._recipe = local_lab.build_recipe(data)
+
         html = f"""
-        <h2 style="color:#E4E7ED;margin:0;font-size:20px;font-weight:bold;">{data['name']}</h2>
-        <p style="color:#7A9BFF;font-size:14px;margin-top:2px;">{data['url']}</p>
-        <hr style="border:none;border-top:1px solid #242A37;margin:14px 0;">
-        <p style="color:#B0B8CC;line-height:2.0;font-size:15px;">{data['content']}</p>
+        <h2 style="color:{c['text']};margin:0;font-size:20px;font-weight:bold;">{data['name']}</h2>
+        <p style="color:{c['accent2']};font-size:14px;margin-top:2px;">{data['url']}</p>
+        <hr style="border:none;border-top:1px solid {c['border']};margin:14px 0;">
+        <p style="color:{c['text2']};line-height:2.0;font-size:15px;">{data.get('content','')}</p>
         """
+        if self._recipe:
+            tip = self._recipe.get("tips") or ""
+            html += f"""
+            <p style="margin-top:22px;color:{c['muted']};font-size:13px;line-height:1.9;">
+            一键配置会依次：备份当前环境 → 启动容器/进程 → 打开浏览器；退出时自动还原到启动前。
+            {"<br>" + tip if tip else ""}
+            </p>"""
         self.detail_view.setHtml(html)
+
         self._current_url = data["url"]
+        self.btn_lab.setVisible(bool(self._recipe))
+        self.btn_open.setText("打开靶场" if self._recipe else "打开官网")
+        self._set_role(self.btn_open, "SecondaryButton" if self._recipe else "PrimaryButton")
+
+        st = local_lab.manager().status(data["name"]) if self._recipe else {"state": "idle"}
+        self._sync_lab_buttons(st.get("state", "idle"), st.get("message", ""))
         self._goto(2, "靶场详情")
 
-    def _open_current_url(self):
+    def _set_role(self, btn: QPushButton, object_name: str) -> None:
+        """换按钮角色（主/次），靠 objectName 吃页面 QSS"""
+        if btn.objectName() == object_name:
+            return
+        btn.setObjectName(object_name)
+        btn.style().unpolish(btn)
+        btn.style().polish(btn)
+
+    def _sync_lab_buttons(self, state: str, message: str = "") -> None:
+        from core import theme as T
+        c = T.palette()
+        if not self._recipe:
+            self.lab_status.hide()
+            self.btn_stop_lab.hide()
+            return
+        self.lab_status.show()
+        running = state in ("running", "starting")
+        self.btn_lab.setVisible(not running)
+        self.btn_lab.setEnabled(state != "starting")
+        self.btn_stop_lab.setVisible(running)
+        self.btn_stop_lab.setEnabled(state == "running")
+        if state == "starting":
+            text, color = "准备中：备份 → 启动 → 打开…", c["warn"]
+        elif state == "running":
+            text, color = "运行中 · 关闭靶场或点「退出并还原」后，环境自动回到启动前", c["ok"]
+        elif state == "failed":
+            text, color = message.replace("\n\n", "  "), c["error"]
+        else:
+            text, color = "未启动", c["muted"]
+        self.lab_status.setText(text)
+        self.lab_status.setStyleSheet(T.fixed_qss(
+            f"color: {color}; font-size: 13px; background: transparent;"))
+
+    def _lab_start(self) -> None:
+        if not self._recipe or not self._current_item:
+            return
+        from core import local_lab
+        local_lab.manager().start(self._current_item["name"], self._recipe)
+        self._sync_lab_buttons("starting", "正在准备环境…")
+
+    def _lab_stop(self) -> None:
+        if not self._current_item:
+            return
+        from core import local_lab
+        local_lab.manager().stop(self._current_item["name"])
+        self._sync_lab_buttons("starting", "正在还原环境…")
+
+    def _on_lab_changed(self, key: str, state: str, message: str) -> None:
+        if not self._current_item or key != self._current_item.get("name"):
+            return
+        self._sync_lab_buttons(state, message)
+        if state == "running":
+            url = ""
+            try:
+                from core import local_lab
+                url = local_lab.manager().url_of(key) or self._current_url
+            except Exception:
+                url = self._current_url
+            if url:
+                QDesktopServices.openUrl(QUrl(url))
+                self.range_opened.emit(url)
+        elif state == "failed":
+            dialogs.warn(self, "无法自动进入", message)
+
+    # ------------------------------------------------------------ 打开 / 复制
+    def _open_current_url(self) -> None:
         if not self._current_url:
             return
         QDesktopServices.openUrl(QUrl(self._current_url))
         self.range_opened.emit(self._current_url)
 
-    def _copy_url_to_clipboard(self):
+    def _copy_url_to_clipboard(self) -> None:
         if not self._current_url:
             return
-        clipboard = QApplication.clipboard()
-        clipboard.setText(self._current_url)
-        self.btn_copy.setToolTip("✅链接已复制！")
+        QApplication.clipboard().setText(self._current_url)
+        self.btn_copy.setToolTip("✅ 链接已复制")
         self.btn_copy.showToolTip()

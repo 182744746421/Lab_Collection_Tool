@@ -289,6 +289,11 @@ class MainWindow(QMainWindow):
             self._shutdown_proxies()
         except Exception:
             pass
+        try:
+            from core import local_lab
+            local_lab.shutdown_all()
+        except Exception:
+            pass
         super().closeEvent(event)
 
     def _shutdown_proxies(self) -> None:
@@ -341,6 +346,15 @@ class MainWindow(QMainWindow):
             pass
 
 
+def _quit_cleanup() -> None:
+    """程序退出兜底：本地靶场环境全部还原"""
+    try:
+        from core import local_lab
+        local_lab.shutdown_all()
+    except Exception:
+        pass
+
+
 def run() -> int:
     """入口：main.py 和直接运行本文件都走这里
 
@@ -382,6 +396,7 @@ def run() -> int:
         return 0
 
     win = MainWindow()
+    app.aboutToQuit.connect(_quit_cleanup)
 
     if SingleInstance is not None:
         si = SingleInstance(on_activate=win.bring_to_front)

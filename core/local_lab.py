@@ -1,0 +1,532 @@
+# -*- coding: utf-8 -*-
+"""本地靶场「一键配置」引擎。
+
+每个本地靶场按三步走：
+    1) 备份   —— 记录本次要改动的环境现场（端口占用、同名容器、启动前状态），写进 cache/lab_state.json
+    2) 修改   —— 起容器 / 起进程（docker、php 内置服务器、自定义命令），等端口就绪后打开靶场
+    3) 还原   —— 停了我们起的容器/进程，删掉本次创建的痕迹，把环境退回启动前
+
+另外有监视：运行中每秒探一次端口，靶场被外部关掉（容器退出 / 进程被杀 / 端口没了）
+会自动触发还原；工具退出时也会统一还原（含上次崩掉留下的残留）。
+
+对外的用法：
+    from core import local_lab
+    m = local_lab.manager()
+    m.changed.connect(fn)              # fn(key, state, message)
+    m.start(key, recipe)
+    m.stop(key)                        # 退出靶场 → 自动还原
+    local_lab.shutdown_all()           # 程序退出时兜底
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from core.config import app_dir
+
+CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+# ---------------------------------------------------------------- 靶场配方
+# docker: 镜像 + 容器名 + 宿主机端口 + 访问地址
+# php:    源码目录关键字 + 端口 + 访问地址（php -S 内置服务器）
+# 已有服务：探测到 url 能打开就直接用，不动任何配置
+LAB_RECIPES: dict[str, dict] = {
+    "dvwa": {
+        "title": "DVWA",
+        "url": "http://127.0.0.1/dvwa/",
+        "port": 80,
+        "docker": {"image": "vulnerables/web-dvwa", "container": "lab_dvwa",
+                   "ports": "80:80", "url": "http://127.0.0.1/"},
+        "php": {"dirs": ("dvwa", "DVWA", "dvwa-master"), "port": 8081,
+                "url": "http://127.0.0.1:8081/"},
+        "tips": "DVWA 需要 PHP + MySQL。推荐 Docker：docker run -d -p 80:80 vulnerables/web-dvwa；"
+                "或 phpStudy 把 DVWA 放进 WWW 目录。",
+    },
+    "pikachu": {
+        "title": "Pikachu",
+        "url": "http://127.0.0.1/pikachu/",
+        "port": 80,
+        "php": {"dirs": ("pikachu", "Pikachu"), "port": 8082,
+                "url": "http://127.0.0.1:8082/"},
+        "tips": "Pikachu 需要 PHP + MySQL。把 pikachu 目录放进 phpStudy 的 WWW 下，"
+                "浏览器访问 http://127.0.0.1/pikachu 即可。",
+    },
+    "sqli": {
+        "title": "SQLi-Labs",
+        "url": "http://127.0.0.1/sqlilabs/",
+        "port": 80,
+        "php": {"dirs": ("sqli-labs", "sqlilabs", "sqli-labs-master"), "port": 8083,
+                "url": "http://127.0.0.1:8083/"},
+        "tips": "SQLi-Labs 需要 PHP + MySQL（要建 security 库）。推荐 phpStudy 建站，"
+                "或 Docker：docker run -d -p 80:80 acgpiano/sqli-labs。",
+    },
+    "upload": {
+        "title": "Upload-Labs",
+        "url": "http://127.0.0.1/upload-labs/",
+        "port": 80,
+        "php": {"dirs": ("upload-labs", "upload-labs-master", "uploadlabs"), "port": 8084,
+                "url": "http://127.0.0.1:8084/"},
+        "tips": "Upload-Labs 需要 PHP。把 upload-labs 目录放进 phpStudy 的 WWW 下即可。",
+    },
+    "xss": {
+        "title": "XSS-Labs",
+        "url": "http://127.0.0.1/xss-labs/",
+        "port": 80,
+        "php": {"dirs": ("xss-labs", "xss-labs-master", "xsslabs"), "port": 8085,
+                "url": "http://127.0.0.1:8085/"},
+        "tips": "XSS-Labs 需要 PHP。把 xss-labs 目录放进 phpStudy 的 WWW 下即可。",
+    },
+    "juice": {
+        "title": "OWASP Juice Shop",
+        "url": "http://127.0.0.1:3000/",
+        "port": 3000,
+        "docker": {"image": "bkimminich/juice-shop", "container": "lab_juice",
+                   "ports": "3000:3000", "url": "http://127.0.0.1:3000/"},
+        "tips": "Juice Shop 推荐 Docker：docker run -d -p 3000:3000 bkimminich/juice-shop；"
+                "或装 Node.js 后 npm start。",
+    },
+}
+
+SEARCH_ROOTS = [
+    app_dir() / "labs",
+    app_dir() / "local_labs",
+    Path.home() / "Desktop",
+    Path.home() / "Downloads",
+    Path("D:/phpstudy_pro/WWW"), Path("C:/phpstudy_pro/WWW"),
+    Path("D:/phpstudy/WWW"), Path("C:/phpstudy/WWW"),
+    Path("D:/xampp/htdocs"), Path("C:/xampp/htdocs"),
+    Path("D:/phpStudy/PHPTutorial/WWW"), Path("C:/phpStudy/PHPTutorial/WWW"),
+]
+
+STATE_DIR = app_dir() / "cache"
+STATE_FILE = STATE_DIR / "lab_state.json"
+
+
+# ---------------------------------------------------------------- 小工具
+def _run(cmd, timeout: float = 20.0) -> tuple[int, str]:
+    try:
+        p = subprocess.run(cmd, shell=True, capture_output=True, timeout=timeout,
+                           creationflags=CREATE_NO_WINDOW)
+        out = (p.stdout or b"") + (p.stderr or b"")
+        try:
+            text = out.decode("utf-8", "ignore")
+        except Exception:
+            text = str(out)
+        return p.returncode, text.strip()
+    except Exception as e:
+        return 999, str(e)
+
+
+def _popen(cmd: str, cwd: Optional[str] = None) -> Optional[subprocess.Popen]:
+    try:
+        return subprocess.Popen(cmd, shell=True, cwd=cwd,
+                                creationflags=CREATE_NO_WINDOW,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL)
+    except Exception:
+        return None
+
+
+def _probe(url: str, timeout: float = 2.0) -> bool:
+    if not url:
+        return False
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return int(getattr(r, "status", 200)) < 500
+    except Exception:
+        return False
+
+
+def _port_open(port: int, timeout: float = 0.6) -> bool:
+    if not port:
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _port_owner(port: int) -> str:
+    """看看端口现在归谁（还原时的取证用，不动它）"""
+    if not port:
+        return ""
+    code, out = _run(f'netstat -ano | findstr LISTENING | findstr :{port}', timeout=8)
+    first = next((ln for ln in out.splitlines() if f":{port}" in ln), "")
+    return first.strip()
+
+
+def _kill_tree(pid: int) -> None:
+    if not pid:
+        return
+    _run(f"taskkill /PID {int(pid)} /T /F", timeout=12)
+
+
+def _docker_ok() -> bool:
+    if not _docker_exe():
+        return False
+    code, _ = _run(f'"{_docker_exe()}" info', timeout=15)
+    return code == 0
+
+
+_DOCKER_CACHE: list = []
+
+
+def _docker_exe() -> str:
+    """docker 命令：PATH 里没有就去 Docker Desktop 的默认目录找"""
+    if _DOCKER_CACHE:
+        return _DOCKER_CACHE[0]
+    exe = shutil.which("docker") or ""
+    if not exe:
+        for p in (Path("C:/Program Files/Docker/Docker/resources/bin/docker.exe"),
+                  Path("D:/Program Files/Docker/Docker/resources/bin/docker.exe")):
+            if p.exists():
+                exe = str(p)
+                break
+    _DOCKER_CACHE.append(exe)
+    return exe
+
+
+_PHP_CACHE: list = []
+
+
+def _php_exe() -> str:
+    """php 命令：PATH 里没有就去 phpStudy / XAMPP / WAMP 的目录里翻"""
+    if _PHP_CACHE:
+        return _PHP_CACHE[0]
+    exe = shutil.which("php") or ""
+    if not exe:
+        roots = [Path("C:/phpstudy_pro"), Path("D:/phpstudy_pro"),
+                 Path("C:/phpStudy"), Path("D:/phpStudy"),
+                 Path("C:/xampp"), Path("D:/xampp"),
+                 Path("C:/wamp64"), Path("D:/wamp64")]
+        for root in roots:
+            try:
+                if not root.exists():
+                    continue
+                for hit in root.rglob("php.exe"):
+                    exe = str(hit)
+                    break
+            except Exception:
+                pass
+            if exe:
+                break
+    _PHP_CACHE.append(exe)
+    return exe
+
+
+def _dk() -> str:
+    exe = _docker_exe()
+    return f'"{exe}"' if exe else "docker"
+
+
+def _docker_exists(name: str) -> bool:
+    code, out = _run(f'{_dk()} ps -a --filter name=^/{name}$ --format "{{{{.Names}}}}"', timeout=15)
+    return code == 0 and name in out
+
+
+def _find_php_dir(dirs) -> Optional[Path]:
+    wanted = {d.lower() for d in dirs}
+    for root in SEARCH_ROOTS:
+        try:
+            if not root.exists():
+                continue
+            for child in root.iterdir():
+                if child.is_dir() and child.name.lower() in wanted:
+                    return child
+        except Exception:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------- 状态存档
+def _load_state() -> dict:
+    try:
+        if STATE_FILE.exists():
+            return json.loads(STATE_FILE.read_text(encoding="utf-8")) or {}
+    except Exception:
+        pass
+    return {}
+
+
+def _save_state(data: dict) -> None:
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
+# ---------------------------------------------------------------- 管理器
+class LocalLabManager(QObject):
+    """一键启动 / 监视 / 退出还原。start() 是异步的，结果通过 changed 信号回传。"""
+
+    changed = Signal(str, str, str)     # key, state, message
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._sessions: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self._timer = QTimer(self)
+        self._timer.setInterval(1500)
+        self._timer.timeout.connect(self._tick)
+        self.recover_stale()
+
+    # ---- 对外查询
+    def status(self, key: str) -> dict:
+        with self._lock:
+            return dict(self._sessions.get(key) or {"state": "idle", "message": ""})
+
+    def is_running(self, key: str) -> bool:
+        return self.status(key).get("state") in ("running", "starting")
+
+    def url_of(self, key: str) -> str:
+        return str(self.status(key).get("url") or "")
+
+    # ---- 备份
+    def _backup(self, key: str, recipe: dict, mode: str) -> dict:
+        port = int(recipe.get("port") or 0)
+        dk = recipe.get("docker") or {}
+        name = str(dk.get("container") or "")
+        info = {
+            "key": key,
+            "mode": mode,
+            "url": recipe.get("url") or "",
+            "port": port,
+            "created": {"container": "", "pids": []},
+            "before": {
+                "port_owner": _port_owner(port),
+                "container_existed": _docker_exists(name) if (name and _docker_ok()) else False,
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+            },
+        }
+        state = _load_state()
+        state[key] = info
+        _save_state(state)
+        return info
+
+    def _patch_state(self, key: str, **kw) -> None:
+        state = _load_state()
+        info = state.get(key) or {}
+        info.update(kw)
+        state[key] = info
+        _save_state(state)
+
+    # ---- 启动（后台线程做重活）
+    def start(self, key: str, recipe: dict) -> None:
+        if self.is_running(key):
+            return
+        with self._lock:
+            self._sessions[key] = {"state": "starting", "message": "正在准备…", "url": recipe.get("url", "")}
+        self._timer.start()
+        self.changed.emit(key, "starting", "正在准备环境…")
+        threading.Thread(target=self._start_worker, args=(key, dict(recipe)), daemon=True).start()
+
+    def _start_worker(self, key: str, recipe: dict) -> None:
+        url = str(recipe.get("url") or "")
+        docker = recipe.get("docker") or {}
+        php = recipe.get("php") or {}
+        cmd_start = recipe.get("cmd_start") or ""
+
+        # ① 本来就能打开 → 不碰任何配置
+        if url and _probe(url):
+            with self._lock:
+                self._sessions[key] = {"state": "running", "message": "检测到本机已有服务，直接进入", "url": url}
+            self.changed.emit(key, "running", "检测到本机已有服务，直接进入")
+            return
+
+        self.changed.emit(key, "starting", "第 1/3 步：备份当前环境…")
+        info = self._backup(key, recipe, "docker" if docker else ("php" if php else "cmd"))
+
+        # ② 起环境
+        if docker and _docker_ok():
+            self.changed.emit(key, "starting", "第 2/3 步：启动容器（首次会拉镜像，可能要几分钟）…")
+            name = docker.get("container")
+            image = docker.get("image")
+            ports = docker.get("ports") or ""
+            want_url = docker.get("url") or url
+            if _docker_exists(name):
+                _run(f"{_dk()} rm -f {name}", timeout=30)      # 上次残留，先清掉（不删镜像）
+            code, out = _run(f"{_dk()} run -d --name {name} -p {ports} {image}", timeout=600)
+            if code == 0:
+                self._patch_state(key, created={"container": name, "pids": []})
+                ok = self._wait_url(want_url, 120)
+                if ok:
+                    with self._lock:
+                        self._sessions[key] = {"state": "running", "message": "容器已启动", "url": want_url}
+                    self.changed.emit(key, "running", "容器已启动")
+                    return
+                _run(f"{_dk()} rm -f {name}", timeout=30)
+            else:
+                out = out[-300:]
+        elif php and _php_exe():
+            self.changed.emit(key, "starting", "第 2/3 步：启动 PHP 内置服务器…")
+            src = _find_php_dir(php.get("dirs") or ())
+            port = int(php.get("port") or 0)
+            if src and port:
+                proc = _popen(f'"{_php_exe()}" -S 127.0.0.1:{port} -t "{src}"')
+                if proc is not None:
+                    self._patch_state(key, created={"container": "", "pids": [proc.pid]})
+                    want_url = php.get("url") or url
+                    if self._wait_url(want_url, 20):
+                        with self._lock:
+                            self._sessions[key] = {"state": "running",
+                                                   "message": f"PHP 内置服务器已启动（{src.name}）",
+                                                   "url": want_url, "proc": proc}
+                        self.changed.emit(key, "running", f"PHP 内置服务器已启动（{src.name}）")
+                        return
+                    _kill_tree(proc.pid)
+        elif cmd_start:
+            self.changed.emit(key, "starting", "第 2/3 步：执行启动命令…")
+            proc = _popen(cmd_start)
+            if proc is not None:
+                self._patch_state(key, created={"container": "", "pids": [proc.pid]})
+                if (url and self._wait_url(url, 30)) or (not url):
+                    with self._lock:
+                        self._sessions[key] = {"state": "running", "message": "启动命令已执行",
+                                               "url": url, "proc": proc}
+                    self.changed.emit(key, "running", "启动命令已执行")
+                    return
+                _kill_tree(proc.pid)
+
+        # ③ 起不来 → 还原已做的部分，提示自行配置
+        self._restore(key, silent=True)
+        tips = recipe.get("tips") or "请自行准备运行环境（phpStudy / Docker / 或手动起服务）后重试。"
+        msg = "无法自动进入，请自行配置靶场环境。\n\n" + tips
+        with self._lock:
+            self._sessions[key] = {"state": "failed", "message": msg, "url": url}
+        self.changed.emit(key, "failed", msg)
+
+    def _wait_url(self, url: str, seconds: float) -> bool:
+        end = time.time() + seconds
+        while time.time() < end:
+            if _probe(url, timeout=1.5):
+                return True
+            time.sleep(1.2)
+        return bool(url) and _probe(url, timeout=2.0)
+
+    # ---- 停 / 还原
+    def stop(self, key: str) -> None:
+        threading.Thread(target=self._restore, args=(key, False), daemon=True).start()
+
+    def _restore(self, key: str, silent: bool = False) -> None:
+        info = _load_state().get(key) or {}
+        created = info.get("created") or {}
+        name = created.get("container") or ""
+        if name:
+            _run(f"{_dk()} rm -f {name}", timeout=30)
+        for pid in created.get("pids") or []:
+            try:
+                _kill_tree(int(pid))
+            except Exception:
+                pass
+        with self._lock:
+            sess = self._sessions.get(key) or {}
+            proc = sess.get("proc")
+        if proc is not None:
+            try:
+                _kill_tree(proc.pid)
+            except Exception:
+                pass
+        state = _load_state()
+        state.pop(key, None)
+        _save_state(state)
+        with self._lock:
+            cur = self._sessions.get(key) or {}
+            url = cur.get("url") or info.get("url") or ""
+            self._sessions[key] = {"state": "idle", "message": "已还原到启动前状态", "url": url}
+        self.changed.emit(key, "idle", "已退出靶场，环境已还原")
+        if not silent and not any(v.get("state") == "running" for v in self._sessions.values()):
+            self._timer.stop()
+
+    def _tick(self) -> None:
+        """监视：谁还在跑？端口没了 / 容器没了 → 自动还原"""
+        with self._lock:
+            keys = [k for k, v in self._sessions.items()
+                    if v.get("state") in ("running", "starting")]
+        if not keys:
+            self._timer.stop()
+            return
+        for key in keys:
+            s = self.status(key)
+            if s.get("state") != "running":     # 还在准备中的不监视
+                continue
+            url = s.get("url") or ""
+            info = _load_state().get(key) or {}
+            if not info:            # 外部已有服务，不用管
+                continue
+            if url and not _probe(url, timeout=1.5):
+                self.changed.emit(key, "running", "靶场已关闭，正在自动还原…")
+                self._restore(key, silent=True)
+
+    # ---- 上次异常退出的残留清理
+    def recover_stale(self) -> None:
+        state = _load_state()
+        if not state:
+            return
+        for key, info in list(state.items()):
+            created = (info or {}).get("created") or {}
+            name = created.get("container") or ""
+            if name and _docker_ok():
+                _run(f"{_dk()} rm -f {name}", timeout=30)
+            for pid in created.get("pids") or []:
+                try:
+                    _kill_tree(int(pid))
+                except Exception:
+                    pass
+        _save_state({})
+
+    def stop_all(self) -> None:
+        keys = list(_load_state().keys())
+        for key in keys:
+            self._restore(key, silent=True)
+        self._timer.stop()
+
+
+_manager: Optional[LocalLabManager] = None
+
+
+def manager() -> LocalLabManager:
+    global _manager
+    if _manager is None:
+        _manager = LocalLabManager()
+    return _manager
+
+
+def shutdown_all() -> None:
+    """程序退出时兜底：所有开着的本地靶场一律还原"""
+    if _manager is not None:
+        try:
+            _manager.stop_all()
+        except Exception:
+            pass
+
+
+def build_recipe(item: dict) -> Optional[dict]:
+    """把靶场条目换成引擎能认的配方；不是本地靶场就返回 None"""
+    lab = item.get("lab")
+    if lab and lab in LAB_RECIPES:
+        return dict(LAB_RECIPES[lab])
+    start = (item.get("start_cmd") or "").strip()
+    if start:
+        return {
+            "title": item.get("name") or "",
+            "url": (item.get("url") or "").strip(),
+            "port": int(item.get("port") or 0),
+            "cmd_start": start,
+            "cmd_stop": (item.get("stop_cmd") or "").strip(),
+            "tips": "可以检查启动命令、端口是否被占用，或手动在命令行执行一次看看报错。",
+        }
+    return None
