@@ -1,0 +1,2 @@
+from open_portswigger import open_portswigger
+open_portswigger()
