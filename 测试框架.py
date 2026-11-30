@@ -56,6 +56,7 @@ class Sidebar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("cards")
+        self._icon_paths: dict[str, str] = {}
 
         self.setStyleSheet(
             "QFrame#cards { background: #171B23; border: 1px solid #1F2531; border-radius:0px; }"
@@ -90,6 +91,7 @@ class Sidebar(QFrame):
         def create_btn(icon_path: str, text: str):
             btn = QToolButton()
             btn.setText(text)
+            self._icon_paths[text] = icon_path
             try:
                 from core.theme import current_mode
                 from core.widgets import tinted_icon
@@ -127,9 +129,29 @@ class Sidebar(QFrame):
         self.btn_proxy.hide()
         self.btn_setting.hide()
 
+        try:
+            from core.theme import register_restyler
+            register_restyler(self)
+        except Exception:
+            pass
+
         self._anim = QPropertyAnimation(self, b"sidebarWidth")
         self._anim.setDuration(ANIM_MS)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
+    def apply_theme(self) -> None:
+        """切浅色/深色时把侧栏图标重新染色（白图标在浅色下看不见）"""
+        try:
+            from core.theme import current_mode
+            from core.widgets import tinted_icon
+            light = current_mode() == "light"
+            for btn in (self.btn_menu, self.btn_proxy, self.btn_setting):
+                path = self._icon_paths.get(btn.text(), "")
+                if not path:
+                    continue
+                btn.setIcon(tinted_icon(path, "#3A4150" if light else "#E7EBF5"))
+        except Exception:
+            pass
 
     def _get_sidebar_width(self) -> float:
         return self._width
@@ -304,10 +326,12 @@ def run() -> int:
     # ---- 外观：先装好主题钩子，再建任何窗口，这样代理页/菜单页的深色样式能整体换成浅色
     settings = {}
     try:
+        from core import certs as _certs
         from core import settings as _S
         from core import theme as _theme
 
         _S.ensure_dirs()
+        _certs.install_env()          # hosts 被 Steam++ 劫持时，用补好证书的 CA 包
         settings = _S.get_settings()
         _theme.install_recolor_hook()
         _theme.apply_appearance(app, settings)

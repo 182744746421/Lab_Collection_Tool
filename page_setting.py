@@ -24,9 +24,9 @@ import os
 import sys
 
 from PySide6.QtCore import QThread, Signal, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
+    QColorDialog, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider,
     QVBoxLayout, QWidget,
 )
@@ -42,6 +42,7 @@ ZOOM_VALUES = [1.0, 1.25, 1.5, 2.0]
 THEME_LABELS = ["深色模式", "浅色模式", "跟随系统"]
 THEME_VALUES = ["dark", "light", "system"]
 TIMEOUT_VALUES = [3, 5, 8, 10, 15, 20, 30]
+BG_MODES = [("跟随主题", "theme"), ("纯色", "solid"), ("渐变", "gradient"), ("图片", "image")]
 
 
 class _UpdateThread(QThread):
@@ -57,11 +58,17 @@ class PageSetting(QWidget):
         self.setObjectName("PageSetting")
         self._dirty = False
         self._loading = False
+        self._bg = {"color1": "#111419", "color2": "#1B2230", "image": ""}
         S.ensure_dirs()
 
         self._build_ui()
         self.load_from_config()
         self._refresh_cache_info()
+        T.register_restyler(self)
+
+    def apply_theme(self) -> None:
+        """切主题 / 换背景时由 core.theme 回调，重建本页样式"""
+        self._apply_style()
 
     # ================================================================ 构建 UI
     def _build_ui(self) -> None:
@@ -74,9 +81,13 @@ class PageSetting(QWidget):
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setFrameShape(QScrollArea.NoFrame)
+        # 让滚动区域自身不铺底色，自定义背景图才能透上来
+        scroll.viewport().setAutoFillBackground(False)
+        self._scroll = scroll
 
         content = QWidget()
         content.setObjectName("SettingContent")
+        content.setAutoFillBackground(False)
         body = QVBoxLayout(content)
         body.setContentsMargins(22, 18, 22, 16)
         body.setSpacing(14)
@@ -190,7 +201,7 @@ class PageSetting(QWidget):
         self.combo_theme = QComboBox()
         self.combo_theme.addItems(THEME_LABELS)
         self.combo_theme.currentIndexChanged.connect(self._on_theme_changed)
-        v.addLayout(self._field_row("主题", "深色/浅色切换需要重启窗口才完全生效", self.combo_theme))
+        v.addLayout(self._field_row("主题", "深色 / 浅色 / 跟随系统，点一下立即全界面换色", self.combo_theme))
 
         self.combo_zoom = QComboBox()
         self.combo_zoom.addItems(ZOOM_LABELS)
@@ -220,7 +231,39 @@ class PageSetting(QWidget):
         srow.addWidget(self.lab_font)
         v.addLayout(srow)
 
-        self.lab_theme_note = QLabel("提示：切换浅色/跟随系统后，窗口里的代理页、菜单页会一起换色，重启后最干净。")
+        # ---- 背景 ----
+        self.combo_bg = QComboBox()
+        for text, val in BG_MODES:
+            self.combo_bg.addItem(text, val)
+        self.combo_bg.currentIndexChanged.connect(self._on_bg_mode_changed)
+        v.addLayout(self._field_row(
+            "背景", "跟随主题 = 用主题底色；也可以纯色、双色渐变，或直接放一张照片", self.combo_bg))
+
+        brow = QHBoxLayout()
+        self.btn_bg1 = QPushButton("颜色 1")
+        self.btn_bg1.clicked.connect(lambda: self._pick_bg_color(1))
+        self.btn_bg2 = QPushButton("颜色 2")
+        self.btn_bg2.clicked.connect(lambda: self._pick_bg_color(2))
+        brow.addWidget(self.btn_bg1)
+        brow.addWidget(self.btn_bg2)
+        brow.addStretch()
+        v.addLayout(brow)
+
+        irow = QHBoxLayout()
+        self.btn_bg_img = QPushButton("选择图片")
+        self.btn_bg_img.clicked.connect(self._pick_bg_image)
+        self.btn_bg_clear = QPushButton("清除图片")
+        self.btn_bg_clear.clicked.connect(self._clear_bg_image)
+        self.lab_bg_img = QLabel("未选择图片")
+        self.lab_bg_img.setObjectName("RowDesc")
+        self.lab_bg_img.setWordWrap(True)
+        irow.addWidget(self.btn_bg_img)
+        irow.addWidget(self.btn_bg_clear)
+        irow.addWidget(self.lab_bg_img, 1)
+        v.addLayout(irow)
+
+        self.lab_theme_note = QLabel("提示：主题和背景都是点一下就生效，不用重启；照片模式下卡片会半透明，"
+                                     "照片从边距透出来。")
         self.lab_theme_note.setObjectName("RowDesc")
         self.lab_theme_note.setWordWrap(True)
         v.addWidget(self.lab_theme_note)
@@ -294,11 +337,6 @@ class PageSetting(QWidget):
         name = QLabel(f"{S.APP_TITLE}  ·  v{S.APP_VERSION}")
         name.setObjectName("RowTitle")
         v.addWidget(name)
-
-        dep = QLabel(self._deps_text())
-        dep.setObjectName("RowDesc")
-        dep.setWordWrap(True)
-        v.addWidget(dep)
 
         link = QLabel(f'<a style="color:#7A9BFF;text-decoration:none" href="{S.REPO_URL}">{S.REPO}</a>')
         link.setOpenExternalLinks(True)
@@ -379,25 +417,6 @@ class PageSetting(QWidget):
             d.setWordWrap(True)
             v.addWidget(d)
         return w
-
-    def _deps_text(self) -> str:
-        parts = [f"Python {sys.version.split()[0]}"]
-        try:
-            import PySide6
-            parts.append(f"PySide6 {PySide6.__version__}")
-        except Exception:
-            parts.append("PySide6 ?")
-        try:
-            import requests
-            parts.append(f"requests {requests.__version__}")
-        except Exception:
-            parts.append("requests ?")
-        try:
-            import socks
-            parts.append(f"PySocks {socks.__version__}")
-        except Exception:
-            parts.append("PySocks 未安装")
-        return " · ".join(parts)
 
     # ================================================================ 样式
     def _apply_style(self) -> None:
@@ -500,20 +519,76 @@ QSlider::handle:horizontal {{
         return THEME_VALUES[max(0, self.combo_theme.currentIndex())]
 
     def _live_preview(self) -> None:
-        """字号 / 缩放立即预览；主题只标记待重启"""
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is None:
+        """字号 / 缩放 / 主题 / 背景：立刻全界面生效，不用重启"""
+        if self._loading:
             return
-        T.apply_appearance(app, self._pending_values())
-        self._apply_style()
+        T.apply_all(self._pending_values())
 
     def _pending_values(self) -> dict:
         return {
             "theme": self._theme_value(),
             "zoom": self._zoom(),
             "font_size": self.slider_font.value(),
+            "bg_mode": self._bg_value(),
+            "bg_color1": self._bg["color1"],
+            "bg_color2": self._bg["color2"],
+            "bg_image": self._bg["image"],
         }
+
+    # ---- 背景 ----
+    def _bg_value(self) -> str:
+        return self.combo_bg.currentData() or "theme"
+
+    def _paint_bg_buttons(self) -> None:
+        for btn, key in ((self.btn_bg1, "color1"), (self.btn_bg2, "color2")):
+            col = self._bg[key]
+            q = QColor(col)
+            text = "#111419" if q.lightness() > 150 else "#FFFFFF"
+            btn.setText(f"{key == 'color1' and '颜色 1' or '颜色 2'}  {col.upper()}")
+            btn.setStyleSheet(
+                f"QPushButton{{background:{col};color:{text};border:1px solid rgba(0,0,0,0.18);"
+                "border-radius:8px;padding:7px 14px;font-weight:600;}}")
+        mode = self._bg_value()
+        self.btn_bg1.setEnabled(mode in ("solid", "gradient", "image"))
+        self.btn_bg2.setEnabled(mode == "gradient")
+        self.btn_bg_img.setEnabled(mode == "image")
+        self.btn_bg_clear.setEnabled(mode == "image" and bool(self._bg["image"]))
+        if self._bg["image"]:
+            self.lab_bg_img.setText(os.path.basename(self._bg["image"]))
+        else:
+            self.lab_bg_img.setText("未选择图片")
+
+    def _on_bg_mode_changed(self, *_args) -> None:
+        self._mark_dirty()
+        self._paint_bg_buttons()
+        self._live_preview()
+
+    def _pick_bg_color(self, idx: int) -> None:
+        key = "color1" if idx == 1 else "color2"
+        col = QColorDialog.getColor(QColor(self._bg[key]), self, f"选择颜色 {idx}")
+        if not col.isValid():
+            return
+        self._bg[key] = col.name().upper()
+        self._mark_dirty()
+        self._paint_bg_buttons()
+        self._live_preview()
+
+    def _pick_bg_image(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择背景图片", str(S.paths()["base"]),
+            "图片 (*.png *.jpg *.jpeg *.bmp *.webp);;所有文件 (*.*)")
+        if not path:
+            return
+        self._bg["image"] = path
+        self._mark_dirty()
+        self._paint_bg_buttons()
+        self._live_preview()
+
+    def _clear_bg_image(self) -> None:
+        self._bg["image"] = ""
+        self._mark_dirty()
+        self._paint_bg_buttons()
+        self._live_preview()
 
     # ================================================================ 数据
     def load_from_config(self) -> None:
@@ -534,6 +609,16 @@ QSlider::handle:horizontal {{
         self.combo_zoom.setCurrentIndex(ZOOM_VALUES.index(z) if z in ZOOM_VALUES else 0)
         self.slider_font.setValue(int(st["font_size"]))
         self.lab_font.setText(str(self.slider_font.value()))
+
+        self._bg = {
+            "color1": st.get("bg_color1") or "#111419",
+            "color2": st.get("bg_color2") or "#1B2230",
+            "image": st.get("bg_image") or "",
+        }
+        bidx = self.combo_bg.findData(st.get("bg_mode") or "theme")
+        self.combo_bg.setCurrentIndex(bidx if bidx >= 0 else 0)
+        self._paint_bg_buttons()
+
         self._loading = False
         self._set_dirty(False)
         self._apply_style()
@@ -553,13 +638,7 @@ QSlider::handle:horizontal {{
 
     def _on_theme_changed(self, *_args) -> None:
         self._mark_dirty()
-        old = S.get_settings()["theme"]
-        new = self._theme_value()
-        if not self._loading and new != old:
-            QMessageBox.information(
-                self, "主题已记录",
-                "主题设置将在重启窗口后完全生效（代理页、菜单页会一起换色）。\n"
-                "保存后可以点左下角「重启程序」立即看效果。")
+        self._live_preview()
 
     def _on_zoom_changed(self, *_args) -> None:
         self._mark_dirty()
@@ -580,6 +659,10 @@ QSlider::handle:horizontal {{
             "theme": self._theme_value(),
             "zoom": self._zoom(),
             "font_size": self.slider_font.value(),
+            "bg_mode": self._bg_value(),
+            "bg_color1": self._bg["color1"],
+            "bg_color2": self._bg["color2"],
+            "bg_image": self._bg["image"],
         }
         if not S.save_settings(values):
             QMessageBox.warning(self, "保存失败", "写不进 config.json，请检查文件是否被占用")
@@ -587,10 +670,11 @@ QSlider::handle:horizontal {{
 
         ok, msg = S.set_auto_run(values["auto_run"])
         log(f"设置已保存：开机自启={values['auto_run']}（{msg}）；超时={values['timeout']}s；"
-            f"主题={values['theme']}；缩放={values['zoom']}；字号={values['font_size']}", "ok")
+            f"主题={values['theme']}；缩放={values['zoom']}；字号={values['font_size']}；"
+            f"背景={values['bg_mode']}", "ok")
         self._live_preview()
         self._set_dirty(False)
-        QMessageBox.information(self, "已保存", msg + "\n其余设置在下次启动或当前窗口立即生效。")
+        QMessageBox.information(self, "已保存", msg + "\n外观、背景已经即时生效，其余在下次启动时沿用。")
 
     def on_reset(self) -> None:
         if QMessageBox.question(self, "恢复默认", "把所有设置项恢复成默认值？") != QMessageBox.Yes:

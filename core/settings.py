@@ -36,6 +36,10 @@ DEFAULTS = {
     "zoom": 1.0,                # 1.0 / 1.25 / 1.5 / 2.0
     "font_size": 12,            # 基础字号，最终字号 = font_size * zoom
     "timeout": 8,               # 连通/代理验证超时（秒）
+    "bg_mode": "theme",         # theme / solid / gradient / image
+    "bg_color1": "#111419",     # 纯色 / 渐变起始 / 图片模式下的底色
+    "bg_color2": "#1B2230",     # 渐变结束色
+    "bg_image": "",             # 背景图片绝对路径
 }
 
 
@@ -220,9 +224,10 @@ def local_commit() -> str:
 def check_update(timeout: float = 10.0) -> dict:
     """检查更新
 
-    这个仓库是私有的，GitHub API 未登录会 404，所以优先走本地 git：
+    这个仓库是私有的，GitHub API 匿名访问会 404，所以优先走本地 git：
         git fetch origin  ->  git rev-parse origin/master  ->  git log -1
-    git 不可用（打包成 exe / 未装 git）时才退回 GitHub API。
+    git 不可用时退回 GitHub API；API 走 core.certs 的证书包，绕开 hosts 劫持导致的
+    「unable to get local issuer certificate」。
     """
     if not getattr(sys, "frozen", False):
         g = _git_latest(timeout)
@@ -230,31 +235,48 @@ def check_update(timeout: float = 10.0) -> dict:
             return g
 
     import requests
+    from core.certs import verify_target
+
     api = f"https://api.github.com/repos/{REPO}/commits?per_page=1"
-    try:
-        r = requests.get(api, timeout=timeout,
-                         headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
-        if r.status_code == 404:
-            return {"ok": False, "error": "私有仓库需要登录 GitHub 才能查（本地 git 可用时会走 git）"}
-        if r.status_code != 200:
-            return {"ok": False, "error": f"GitHub 返回 HTTP {r.status_code}"}
-        data = r.json()
-        if not data:
-            return {"ok": False, "error": "仓库还没有提交"}
-        c = data[0]
-        return {
-            "ok": True,
-            "sha": (c.get("sha") or "")[:7],
-            "date": ((c.get("commit") or {}).get("committer") or {}).get("date", ""),
-            "message": ((c.get("commit") or {}).get("message") or "").splitlines()[0],
-            "url": c.get("html_url", REPO_URL),
-            "source": "api",
-        }
-    except Exception as e:
-        err = type(e).__name__
-        if err == "SSLError":
-            return {"ok": False, "error": "证书校验失败（本机 CA 不全），可改用命令行 git 检查"}
-        return {"ok": False, "error": f"网络请求失败：{err}"}
+    last_err = ""
+    for force in (False, True):
+        try:
+            r = requests.get(api, timeout=timeout, verify=verify_target(force),
+                             headers={"User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+            if r.status_code == 404:
+                return {"ok": False,
+                        "error": "私有仓库匿名 API 不可见；本地 git 可用时会自动改用 git（见上）"}
+            if r.status_code != 200:
+                return {"ok": False, "error": f"GitHub 返回 HTTP {r.status_code}"}
+            data = r.json()
+            if not data:
+                return {"ok": False, "error": "仓库还没有提交"}
+            c = data[0]
+            return {
+                "ok": True,
+                "sha": (c.get("sha") or "")[:7],
+                "date": ((c.get("commit") or {}).get("committer") or {}).get("date", ""),
+                "message": ((c.get("commit") or {}).get("message") or "").splitlines()[0],
+                "url": c.get("html_url", REPO_URL),
+                "source": "api",
+            }
+        except Exception as e:
+            last_err = type(e).__name__
+            if last_err != "SSLError":
+                break
+
+    if last_err == "SSLError":
+        try:
+            from core.certs import hijack_hosts
+            hosts = hijack_hosts()
+        except Exception:
+            hosts = []
+        if hosts:
+            return {"ok": False,
+                    "error": "证书仍校验失败：本机 hosts 把 GitHub 指到了 127.0.0.1"
+                             "（Steam++ / Watt Toolkit 的本机代理），已在 assets 里补证书包，"
+                             "若仍未通过请重启软件或关掉 Steam++ 的「本地加速」"}
+    return {"ok": False, "error": f"网络请求失败：{last_err}"}
 
 
 def _git_latest(timeout: float) -> dict | None:
