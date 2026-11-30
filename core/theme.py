@@ -135,6 +135,11 @@ def current_mode() -> str:
     return _mode
 
 
+def current_settings() -> dict:
+    """当前生效的外观设置（主题 / 背景等），供页面自己算对比色"""
+    return dict(_settings)
+
+
 def set_mode(mode: str) -> None:
     global _mode
     _mode = "light" if mode == "light" else "dark"
@@ -303,7 +308,7 @@ def _bg_rules(widget: QWidget) -> str:
         chip = ("rgba(255,255,255,0.72)" if _mode == "light"
                 else "rgba(21,25,34,0.72)")
         rules += (
-            f"QGroupBox {{ background: {card}; }}\n"
+            f"QFrame#SettingsCard {{ background: {card}; }}\n"
             f"QPushButton#MenuButton {{ background: {card}; }}\n"
             f"QFrame#Chip {{ background: {chip}; }}\n"
         )

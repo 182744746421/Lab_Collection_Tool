@@ -26,7 +26,7 @@ import sys
 from PySide6.QtCore import QThread, Signal, Qt, QUrl
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
-    QColorDialog, QComboBox, QFileDialog, QGroupBox, QHBoxLayout,
+    QColorDialog, QComboBox, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea, QSlider,
     QVBoxLayout, QWidget,
 )
@@ -43,6 +43,18 @@ THEME_LABELS = ["深色模式", "浅色模式", "跟随系统"]
 THEME_VALUES = ["dark", "light", "system"]
 TIMEOUT_VALUES = [3, 5, 8, 10, 15, 20, 30]
 BG_MODES = [("跟随主题", "theme"), ("纯色", "solid"), ("渐变", "gradient"), ("图片", "image")]
+
+
+def _luma(hex_color: str) -> float:
+    """#RRGGBB 的相对亮度，用来决定页头该用浅字还是深字"""
+    h = (hex_color or "").lstrip("#")
+    if len(h) != 6:
+        return 0.0
+    try:
+        r, g, b = (int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    except ValueError:
+        return 0.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
 class _UpdateThread(QThread):
@@ -153,11 +165,27 @@ class PageSetting(QWidget):
 
         self._apply_style()
 
-    # ---------------------------------------------------------------- 通用
-    def _group_general(self) -> QGroupBox:
-        g = QGroupBox("通用")
-        v = QVBoxLayout(g)
+    # ---------------------------------------------------------------- 卡片
+    def _card(self, title: str):
+        """白底圆角卡片，标题放进卡片内部（不再像 QGroupBox 那样压在边框上）"""
+        card = QFrame()
+        card.setObjectName("SettingsCard")
+        outer_v = QVBoxLayout(card)
+        outer_v.setContentsMargins(18, 14, 18, 16)
+        outer_v.setSpacing(12)
+
+        lab = QLabel(title)
+        lab.setObjectName("CardTitle")
+        outer_v.addWidget(lab)
+
+        v = QVBoxLayout()
         v.setSpacing(10)
+        outer_v.addLayout(v)
+        return card, v
+
+    # ---------------------------------------------------------------- 通用
+    def _group_general(self):
+        g, v = self._card("通用")
 
         self.chk_auto_run, row = self._switch_row(
             "开机自动启动",
@@ -193,10 +221,8 @@ class PageSetting(QWidget):
         return g
 
     # ---------------------------------------------------------------- 外观
-    def _group_appearance(self) -> QGroupBox:
-        g = QGroupBox("外观")
-        v = QVBoxLayout(g)
-        v.setSpacing(10)
+    def _group_appearance(self):
+        g, v = self._card("外观")
 
         self.combo_theme = QComboBox()
         self.combo_theme.addItems(THEME_LABELS)
@@ -270,10 +296,8 @@ class PageSetting(QWidget):
         return g
 
     # ---------------------------------------------------------------- 配置与数据
-    def _group_config(self) -> QGroupBox:
-        g = QGroupBox("配置与数据")
-        v = QVBoxLayout(g)
-        v.setSpacing(10)
+    def _group_config(self):
+        g, v = self._card("配置与数据")
 
         v.addWidget(self._mini_title("配置文件", "所有设置和靶场/代理配置都在这一个文件里"))
 
@@ -329,10 +353,8 @@ class PageSetting(QWidget):
         return g
 
     # ---------------------------------------------------------------- 关于
-    def _group_about(self) -> QGroupBox:
-        g = QGroupBox("关于与工具")
-        v = QVBoxLayout(g)
-        v.setSpacing(10)
+    def _group_about(self):
+        g, v = self._card("关于与工具")
 
         name = QLabel(f"{S.APP_TITLE}  ·  v{S.APP_VERSION}")
         name.setObjectName("RowTitle")
@@ -422,27 +444,37 @@ class PageSetting(QWidget):
     def _apply_style(self) -> None:
         c = T.palette()
         pt = max(9, round(int(self.slider_font.value()) * self._zoom()))
+        # 卡片边框：透明的白，深浅主题各一档浓度
+        border_soft = ("rgba(255,255,255,0.72)" if T.current_mode() == "light"
+                       else "rgba(255,255,255,0.26)")
+        # 自定义深色底（纯色/渐变/照片）时，页头文字自动转浅，免得白卡片外一片黑字
+        st = T.current_settings()
+        dark_bg = (str(st.get("bg_mode") or "theme") in ("solid", "gradient", "image")
+                   and _luma(str(st.get("bg_color1") or "")) < 0.45)
+        head_text = "#ECEFF4" if dark_bg else c["text"]
+        head_sub = "#A9B2C4" if dark_bg else c["muted"]
         qss = f"""/* themed */
 QWidget#PageSetting, QWidget#SettingContent {{ background: {c['page']}; }}
 QScrollArea {{ background: {c['page']}; border: none; }}
-QLabel#SettingTitle {{ color: {c['text']}; font-size: {pt + 9}px; font-weight: 800; }}
-QLabel#SettingSub {{ color: {c['muted']}; font-size: {pt - 1}px; }}
+QLabel#SettingTitle {{ color: {head_text}; font-size: {pt + 9}px; font-weight: 800; }}
+QLabel#SettingSub {{ color: {head_sub}; font-size: {pt - 1}px; }}
 QLabel#RowTitle {{ color: {c['text']}; font-size: {pt}px; font-weight: 600; }}
 QLabel#RowDesc {{ color: {c['muted']}; font-size: {pt - 2}px; }}
 QLabel#Value {{ color: {c['text']}; font-weight: 700; }}
-QLabel#FooterState {{ color: {c['muted']}; font-size: {pt - 2}px; }}
+QLabel#FooterState {{ color: {head_sub}; font-size: {pt - 2}px; }}
 QLabel#Badge {{
     color: {c['accent2']}; background: {c['card']};
     border: 1px solid {c['border']}; border-radius: 8px;
     padding: 3px 10px; font-size: {pt - 2}px; font-weight: 600;
 }}
-QGroupBox {{
-    background: {c['card']}; border: 1px solid {c['border']};
-    border-radius: 12px; margin-top: 14px; padding: 16px 16px 14px 16px;
+QFrame#SettingsCard {{
+    background: {c['card']};
+    border: 1px solid {border_soft};
+    border-radius: 14px;
 }}
-QGroupBox::title {{
-    subcontrol-origin: margin; left: 14px; padding: 0 6px;
-    color: {c['text']}; font-size: {pt}px; font-weight: 700;
+QLabel#CardTitle {{
+    color: {c['text']}; font-size: {pt + 1}px; font-weight: 700;
+    padding: 0px 0px 2px 0px;
 }}
 QWidget#FooterBar {{ background: {c['card2']}; border-top: 1px solid {c['border']}; }}
 QLineEdit#Path {{
