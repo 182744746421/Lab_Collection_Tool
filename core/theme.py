@@ -309,6 +309,7 @@ def _bg_rules(widget: QWidget) -> str:
                 else "rgba(21,25,34,0.72)")
         rules += (
             f"QFrame#SettingsCard {{ background: {card}; }}\n"
+            f"QFrame#ProxyCard {{ background: {card}; }}\n"
             f"QPushButton#MenuButton {{ background: {card}; }}\n"
             f"QFrame#Chip {{ background: {chip}; }}\n"
         )

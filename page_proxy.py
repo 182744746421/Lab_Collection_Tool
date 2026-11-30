@@ -13,7 +13,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QDateTime
 from PySide6.QtGui import QColor, QTextCursor, QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
-    QWidget, QLabel, QVBoxLayout, QHBoxLayout, QGroupBox, QLineEdit,
+    QWidget, QLabel, QVBoxLayout, QHBoxLayout, QLineEdit,
     QPushButton, QComboBox, QCheckBox, QFrame, QTextEdit, QMessageBox,
     QSizePolicy, QListWidget, QListWidgetItem, QGridLayout,
 )
@@ -36,13 +36,12 @@ LEVEL_COLORS = {"info": "#9AA6BA", "ok": "#5BD08B", "warn": "#E0A33E", "error": 
 
 STYLE = """
 QWidget#PageProxy { background: #0F1218; }
-QGroupBox {
-    color: #E4E7ED; font-size: 13px; font-weight: 600;
-    border: 1px solid #242A37; border-radius: 12px;
-    margin-top: 12px; padding: 12px 10px 10px 10px;
+QFrame#ProxyCard {
     background: #151922;
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 12px;
 }
-QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: #E4E7ED; }
+QLabel#CardTitle { color: #ECEFF4; font-size: 13px; font-weight: 700; }
 QLabel { color: #B0B8CC; font-size: 12px; }
 QLabel#FieldName { color: #7C879B; }
 QLabel#Value { color: #ECEFF4; font-weight: 600; }
@@ -215,9 +214,7 @@ class PageProxy(QWidget):
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(8)
 
-        g1 = QGroupBox("一键接入")
-        g1v = QVBoxLayout(g1)
-        g1v.setSpacing(6)
+        g1, g1v = self._card("一键接入")
 
         grid = QGridLayout()
         grid.setSpacing(6)
@@ -247,9 +244,7 @@ class PageProxy(QWidget):
         self._detect_placeholder("检测结果会显示在这里")
         lv.addWidget(g1)
 
-        g2 = QGroupBox("手动配置")
-        g2v = QVBoxLayout(g2)
-        g2v.setSpacing(6)
+        g2, g2v = self._card("手动配置")
 
         r1 = QHBoxLayout()
         r1.addWidget(QLabel("使用方式"))
@@ -309,9 +304,7 @@ class PageProxy(QWidget):
         rv.setContentsMargins(0, 0, 0, 0)
         rv.setSpacing(8)
 
-        g3 = QGroupBox("连通验证（真实验证代理是否生效）")
-        g3v = QVBoxLayout(g3)
-        g3v.setSpacing(6)
+        g3, g3v = self._card("连通验证（真实验证代理是否生效）")
 
         rr = QHBoxLayout()
         rr.addWidget(QLabel("海外"))
@@ -352,9 +345,7 @@ class PageProxy(QWidget):
         g3v.addWidget(self.lab_verdict)
         rv.addWidget(g3)
 
-        g4 = QGroupBox("系统代理 / 本地 HTTP 桥")
-        g4v = QVBoxLayout(g4)
-        g4v.setSpacing(6)
+        g4, g4v = self._card("系统代理 / 本地 HTTP 桥")
         self.lab_sys_detail = QLabel("—")
         self.lab_sys_detail.setObjectName("Value")
         self.lab_sys_detail.setWordWrap(True)
@@ -411,8 +402,7 @@ class PageProxy(QWidget):
         g4v.addLayout(btns)
         rv.addWidget(g4)
 
-        g5 = QGroupBox("日志")
-        g5v = QVBoxLayout(g5)
+        g5, g5v = self._card("日志")
         g5v.setSpacing(4)
         self.log_view = QTextEdit()
         self.log_view.setReadOnly(True)
@@ -427,6 +417,24 @@ class PageProxy(QWidget):
         rv.addWidget(g5, 1)
 
         body.addWidget(right, 1)
+
+    # ==================== 卡片 ====================
+    def _card(self, title: str):
+        """圆角卡片，标题放在卡片内部（不再压在边框上）"""
+        card = QFrame()
+        card.setObjectName("ProxyCard")
+        ov = QVBoxLayout(card)
+        ov.setContentsMargins(16, 12, 16, 14)
+        ov.setSpacing(10)
+
+        lab = QLabel(title)
+        lab.setObjectName("CardTitle")
+        ov.addWidget(lab)
+
+        v = QVBoxLayout()
+        v.setSpacing(6)
+        ov.addLayout(v)
+        return card, v
 
     # ==================== 配置 ====================
     def _load_from_config(self):
