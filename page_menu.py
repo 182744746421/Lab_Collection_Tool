@@ -944,8 +944,8 @@ class PageMenu(QWidget):
         elif has_php:
             self.env_hint.setText("已检测到 PHP，可以直接点「一键配置环境」（没有数据库的靶场可能报 MySQL 错误）。")
         else:
-            pages = (f'<a href="{local_lab.PACKAGES["docker"]["page"]}">Docker 官网</a>'
-                     f'　<a href="{local_lab.PACKAGES["phpstudy"]["page"]}">小皮面板官网</a>')
+            pages = (f'<a href="{local_lab.PACKAGES["docker"]["page"]}" style="color:#4C7DFF;">Docker 官网</a>'
+                     f'　<a href="{local_lab.PACKAGES["phpstudy"]["page"]}" style="color:#4C7DFF;">小皮面板官网</a>')
             self.env_hint.setText(
                 "本机没检测到 Docker / PHP —— 先点上面的按钮下载装一个，装完点「重新检测」再启动。"
                 f"<br><span style='color:#8B93A7'>下载太慢的话，用浏览器直接下会快很多：{pages}</span>")
