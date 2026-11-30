@@ -88,6 +88,27 @@ class PageSetting(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
+        # ---------- 顶部标题栏（和菜单页同一套边框） ----------
+        nav = QFrame()
+        nav.setObjectName("NavBar")
+        nav.setFixedHeight(64)
+        head = QHBoxLayout(nav)
+        head.setContentsMargins(22, 0, 22, 0)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        title = QLabel("设置中心")
+        title.setObjectName("SettingTitle")
+        sub = QLabel("外观、启动行为、配置与数据维护 —— 改完点右下角「保存设置」生效")
+        sub.setObjectName("SettingSub")
+        title_box.addWidget(title)
+        title_box.addWidget(sub)
+        head.addLayout(title_box)
+        head.addStretch()
+        badge = QLabel(f"v{S.APP_VERSION}")
+        badge.setObjectName("Badge")
+        head.addWidget(badge, 0, Qt.AlignVCenter)
+        outer.addWidget(nav)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
@@ -101,25 +122,8 @@ class PageSetting(QWidget):
         content.setObjectName("SettingContent")
         content.setAutoFillBackground(False)
         body = QVBoxLayout(content)
-        body.setContentsMargins(22, 18, 22, 16)
+        body.setContentsMargins(22, 16, 22, 16)
         body.setSpacing(14)
-
-        # ---------- 标题 ----------
-        head = QHBoxLayout()
-        title_box = QVBoxLayout()
-        title_box.setSpacing(2)
-        title = QLabel("设置中心")
-        title.setObjectName("SettingTitle")
-        sub = QLabel("外观、启动行为、配置与数据维护 —— 改完点右下角「保存设置」生效")
-        sub.setObjectName("SettingSub")
-        title_box.addWidget(title)
-        title_box.addWidget(sub)
-        head.addLayout(title_box)
-        head.addStretch()
-        badge = QLabel(f"v{S.APP_VERSION}")
-        badge.setObjectName("Badge")
-        head.addWidget(badge, 0, Qt.AlignTop)
-        body.addLayout(head)
 
         # ---------- 主体：左 3 / 右 2 ----------
         cols = QHBoxLayout()
@@ -447,8 +451,10 @@ class PageSetting(QWidget):
                    and _luma(str(st.get("bg_color1") or "")) < 0.45)
         head_text = "#ECEFF4" if dark_bg else c["text"]
         head_sub = "#A9B2C4" if dark_bg else c["muted"]
+        nav_bg = "#14181F" if dark_bg else c["card"]
         qss = f"""/* themed */
 QWidget#PageSetting, QWidget#SettingContent {{ background: {c['page']}; }}
+QFrame#NavBar {{ background: {nav_bg}; border-bottom: 1px solid {c['border']}; }}
 QScrollArea {{ background: {c['page']}; border: none; }}
 QLabel#SettingTitle {{ color: {head_text}; font-size: {pt + 9}px; font-weight: 800; }}
 QLabel#SettingSub {{ color: {head_sub}; font-size: {pt - 1}px; }}

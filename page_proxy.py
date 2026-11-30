@@ -36,6 +36,11 @@ LEVEL_COLORS = {"info": "#9AA6BA", "ok": "#5BD08B", "warn": "#E0A33E", "error": 
 
 STYLE = """
 QWidget#PageProxy { background: #0F1218; }
+QFrame#NavBar {
+    background: transparent;
+    border-bottom: 1px solid #242A37;
+}
+QLabel#NavTitle { color: #F5F7FA; font-size: 18px; font-weight: 700; }
 QFrame#ProxyCard {
     background: #151922;
     border: 1px solid rgba(255,255,255,0.12);
@@ -168,13 +173,17 @@ class PageProxy(QWidget):
     # ==================== UI ====================
     def _build_ui(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # 标题
-        head = QHBoxLayout()
+        # 顶部标题栏（和菜单页同一套边框）
+        nav = QFrame()
+        nav.setObjectName("NavBar")
+        nav.setFixedHeight(56)
+        head = QHBoxLayout(nav)
+        head.setContentsMargins(16, 0, 16, 0)
         t = QLabel("代理中心")
-        t.setStyleSheet("color:#F2F5FA;font-size:18px;font-weight:700;")
+        t.setObjectName("NavTitle")
         sub = QLabel(f"固定直连：{' / '.join(FIXED_BYPASS)}（不可删除）")
         sub.setStyleSheet("color:#6F7A8D;font-size:11px;")
         head.addWidget(t)
@@ -190,7 +199,12 @@ class PageProxy(QWidget):
         )
         self.btn_guide.clicked.connect(self.open_guide_page)
         head.addWidget(self.btn_guide)
-        root.addLayout(head)
+        root.addWidget(nav)
+
+        content = QVBoxLayout()
+        content.setContentsMargins(16, 10, 16, 12)
+        content.setSpacing(8)
+        root.addLayout(content, 1)
 
         # 状态卡
         chips = QHBoxLayout()
@@ -201,11 +215,11 @@ class PageProxy(QWidget):
         self.chip_test = Chip("最近验证")
         for c in (self.chip_mode, self.chip_sys, self.chip_bridge, self.chip_test):
             chips.addWidget(c)
-        root.addLayout(chips)
+        content.addLayout(chips)
 
         body = QHBoxLayout()
         body.setSpacing(10)
-        root.addLayout(body, 1)
+        content.addLayout(body, 1)
 
         # ---------- 左列 ----------
         left = QWidget()
