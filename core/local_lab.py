@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import zipfile
 import shutil
 import socket
 import subprocess
@@ -91,7 +92,7 @@ LAB_RECIPES: dict[str, dict] = {
         "port": 80,
         "php": {"dirs": ("xss-labs", "xss-labs-master", "xsslabs"), "port": 8085,
                 "url": "http://127.0.0.1:8085/"},
-        "tips": "XSS-Labs 需要 PHP。把 xss-labs 目录放进 phpStudy 的 WWW 下即可。",
+        "tips": "XSS-Labs 纯 PHP，不需要数据库。点「一键下载靶场源码」+「一键配置环境」就绪。",
     },
     "juice": {
         "title": "OWASP Juice Shop",
@@ -119,8 +120,11 @@ for _dr in ("C", "D", "E", "F", "G"):
 STATE_DIR = app_dir() / "cache"
 STATE_FILE = STATE_DIR / "lab_state.json"
 
+RUNTIME_DIR = app_dir() / "runtime" / "php"
+LABS_DIR = app_dir() / "labs"
+
 # ---------------------------------------------------------------- 环境安装包
-# 本地靶场要跑起来，最省事的是 Docker（自带 PHP/MySQL/一切）或 phpStudy 一类面板
+# 本地靶场要跑起来，最省事的是 Docker（自带 PHP/MySQL/一切）或自带的 PHP 运行时
 DOWNLOAD_DIR = Path.home() / "Downloads"
 
 PACKAGES: dict[str, dict] = {
@@ -138,7 +142,31 @@ PACKAGES: dict[str, dict] = {
         "page": "https://www.xp.cn/download",
         "size": "约 100 MB，含 Apache + PHP + MySQL，图形界面建站",
     },
+    "php": {
+        "label": "PHP 8.4 运行时（免安装）",
+        "filename": "php-runtime.zip",
+        "url": "https://windows.php.net/downloads/releases/latest/php-8.4-nts-Win32-vs17-x64-latest.zip",
+        "page": "https://windows.php.net/download/",
+        "size": "约 30 MB，软件自己解压就能用，不用装面板",
+    },
 }
+
+# 靶场源码（GitHub 仓库，走国内加速前缀依次尝试）
+LAB_SOURCES: dict[str, tuple] = {
+    "dvwa": ("digininja/DVWA", "dvwa"),
+    "pikachu": ("zhuifengshaonianhanlu/pikachu", "pikachu"),
+    "sqli": ("Audi-1/sqli-labs", "sqli-labs"),
+    "upload": ("c0ny1/upload-labs", "upload-labs"),
+    "xss": ("do0dl3/xss-labs", "xss-labs"),
+}
+
+_GH_PREFIXES = ("https://ghfast.top/", "https://ghproxy.net/", "")
+
+
+def lab_source_urls(repo: str, branch: str = "master") -> list:
+    tail = f"https://github.com/{repo}/archive/refs/heads/{branch}.zip"
+    return [_GH_PREFIXES[0] + tail, _GH_PREFIXES[1] + tail,
+            f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}"]
 
 
 def _phpstudy_client() -> str:
@@ -397,7 +425,145 @@ def download_async(key: str, on_progress=None, on_done=None) -> threading.Event:
     return flag
 
 
-# ---------------------------------------------------------------- 小工具
+# ---------------------------------------------------------------- 解压安装
+def _install_zip(zpath: Path, dest: Path) -> bool:
+    """把 zip 解到 dest；zip 里只有一层顶层目录时自动剥掉它"""
+    try:
+        with zipfile.ZipFile(zpath) as z:
+            names = [n for n in z.namelist() if n]
+            tops = {n.split("/")[0] for n in names if not n.startswith("__MACOSX")}
+            strip = len(tops) == 1
+            dest.mkdir(parents=True, exist_ok=True)
+            for n in names:
+                if n.startswith("__MACOSX"):
+                    continue
+                rel = n.split("/", 1)[1] if (strip and "/" in n) else n
+                if not rel:
+                    continue
+                target = dest / rel
+                if n.endswith("/"):
+                    target.mkdir(parents=True, exist_ok=True)
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(n) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+        return True
+    except Exception:
+        return False
+
+
+def _fetch_first(urls: list, dest_zip: Path, flag: threading.Event, on_progress=None) -> str:
+    """按顺序试多个下载地址，成功返回用到的 url"""
+    curl = _curl_exe()
+    if not curl:
+        return ""
+    part = dest_zip.with_name(dest_zip.name + ".part")
+    for u in urls:
+        if flag.is_set():
+            return ""
+        total = _probe_total(u)
+        try:
+            _curl_parallel(curl, u, part, total, flag, on_progress)
+            if part.exists() and part.stat().st_size > 4096:
+                if dest_zip.exists():
+                    dest_zip.unlink()
+                part.replace(dest_zip)
+                return u
+        except Exception:
+            try:
+                if part.exists():
+                    part.unlink()
+            except Exception:
+                pass
+            continue
+    return ""
+
+
+def install_php_runtime(on_progress=None, on_done=None) -> threading.Event:
+    """下载 PHP 免安装 zip 并解压到 runtime/php（不依赖任何面板）"""
+    flag = threading.Event()
+    _cancel_flags["php"] = flag
+
+    def worker() -> None:
+        pkg = PACKAGES["php"]
+        zip_path = DOWNLOAD_DIR / pkg["filename"]
+        try:
+            DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            url = _fetch_first([pkg["url"]], zip_path, flag, on_progress)
+            if not url:
+                raise RuntimeError("PHP 安装包没下下来（检查网络或点「重新检测」重试）")
+            if flag.is_set():
+                raise RuntimeError("已取消")
+            if not _install_zip(zip_path, RUNTIME_DIR):
+                raise RuntimeError("解压失败")
+            try:
+                zip_path.unlink()
+            except Exception:
+                pass
+            _PHP_CACHE.clear()
+            exe = _php_exe(force=True)
+            if on_done:
+                if exe:
+                    on_done(exe, "")
+                else:
+                    on_done("", "解压完成但没找到 php.exe")
+        except Exception as e:
+            err = "已取消" if flag.is_set() else str(e)
+            if on_done:
+                on_done("", err)
+        finally:
+            _cancel_flags.pop("php", None)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return flag
+
+
+def install_lab_source(key: str, on_progress=None, on_done=None) -> threading.Event:
+    """下载靶场源码 zip 并解压到 labs/<slug>"""
+    flag = threading.Event()
+    _cancel_flags[f"src:{key}"] = flag
+    repo, slug = LAB_SOURCES.get(key, ("", ""))
+
+    def worker() -> None:
+        zip_path = DOWNLOAD_DIR / f"lab-{key}.zip"
+        try:
+            if not repo:
+                raise RuntimeError("这个靶场没有源码包")
+            DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            url = _fetch_first(lab_source_urls(repo), zip_path, flag, on_progress)
+            if not url:
+                raise RuntimeError("源码没下下来（GitHub 加速通道都试过了）")
+            if flag.is_set():
+                raise RuntimeError("已取消")
+            dest = LABS_DIR / slug
+            if not _install_zip(zip_path, dest):
+                raise RuntimeError("解压失败")
+            try:
+                zip_path.unlink()
+            except Exception:
+                pass
+            if on_done:
+                on_done(str(dest), "")
+        except Exception as e:
+            err = "已取消" if flag.is_set() else str(e)
+            if on_done:
+                on_done("", err)
+        finally:
+            _cancel_flags.pop(f"src:{key}", None)
+
+    threading.Thread(target=worker, daemon=True).start()
+    return flag
+
+
+def lab_source_ready(key: str) -> str:
+    """这台机器上已经有这个靶场的源码了吗（返回目录）"""
+    slug = (LAB_SOURCES.get(key) or ("", ""))[1]
+    if slug and (LABS_DIR / slug).is_dir():
+        return str(LABS_DIR / slug)
+    if key == "xss":
+        d = _find_php_dir(("xss-labs", "xss-labs-master", "xsslabs"))
+        return str(d) if d else ""
+    return ""
 def _run(cmd, timeout: float = 20.0) -> tuple[int, str]:
     try:
         p = subprocess.run(cmd, shell=True, capture_output=True, timeout=timeout,
@@ -604,11 +770,19 @@ _PHP_CACHE: list = []
 
 
 def _php_exe(force: bool = False) -> str:
-    """php 命令：PATH 没有就去各盘 phpStudy / XAMPP / WAMP / Laragon 里翻"""
+    """php 命令：优先用软件自装的运行时，其次 PATH，最后翻各盘面板目录"""
     if _PHP_CACHE and not force:
         return _PHP_CACHE[0]
     _PHP_CACHE.clear()
-    exe = shutil.which("php.exe") or shutil.which("php") or ""
+    exe = ""
+    try:                                  # ① 软件自己装的免安装运行时（最快最稳）
+        local = RUNTIME_DIR / "php.exe"
+        if local.is_file():
+            exe = str(local)
+    except Exception:
+        pass
+    if not exe:
+        exe = shutil.which("php.exe") or shutil.which("php") or ""
     if not exe:
         drives = [os.environ.get("SystemDrive", "C:")[:2]]
         for d in ("D", "E", "F", "G"):
@@ -771,9 +945,13 @@ class LocalLabManager(QObject):
         if docker:
             self.changed.emit(key, "starting", "第 2/3 步：检查 Docker 引擎…")
             if not ensure_docker(lambda m: self.changed.emit(key, "starting", m)):
+                if php and _php_exe() and lab_source_ready(key):
+                    self.changed.emit(key, "starting", "Docker 引擎没起来，改用本机 PHP 直接启动…")
+                    return self._start_php(key, recipe)
                 self._restore(key, silent=True)
                 msg = ("Docker Desktop 已装但引擎没起来（或没装成功）。\n\n"
-                       "手动打开 Docker Desktop，等左下角显示 Running 后再点「一键配置环境」。\n\n"
+                       "手动打开 Docker Desktop，等左下角显示 Running 后再点「一键配置环境」；"
+                       "或者先点「一键安装 PHP 运行时」，这条路线不需要 Docker。\n\n"
                        + (recipe.get("tips") or ""))
                 with self._lock:
                     self._sessions[key] = {"state": "failed", "message": msg, "url": url}
@@ -791,10 +969,13 @@ class LocalLabManager(QObject):
                     got_image = cand
                     break
             if not got_image:
+                if php and _php_exe() and lab_source_ready(key):
+                    self.changed.emit(key, "starting", "镜像拉不到，改用本机 PHP 直接启动…")
+                    return self._start_php(key, recipe)
                 self._restore(key, silent=True)
                 msg = ("镜像拉不下来（docker.io 在国内经常被墙）。\n\n"
                        "可以在 Docker Desktop 设置里配一个镜像加速源，或手动执行：\n"
-                       f"docker pull docker.m.daocloud.io/{image}\n\n"
+                       f"docker pull docker.1ms.run/{image}\n\n"
                        + (recipe.get("tips") or ""))
                 with self._lock:
                     self._sessions[key] = {"state": "failed", "message": msg, "url": url}
@@ -807,7 +988,7 @@ class LocalLabManager(QObject):
             code, out = _run(f"{_dk()} run -d --name {name} -p {ports} {got_image}", timeout=180)
             if code == 0:
                 self._patch_state(key, created={"container": name, "pids": []})
-                ok = self._wait_url(want_url, 120)
+                ok = self._wait_url(want_url, 180)
                 if ok:
                     with self._lock:
                         self._sessions[key] = {"state": "running", "message": "容器已启动", "url": want_url}
@@ -818,33 +999,8 @@ class LocalLabManager(QObject):
             else:
                 out = out[-300:]
         elif php and _php_exe():
-            self.changed.emit(key, "starting", "第 2/3 步：启动 PHP 内置服务器…")
-            dirs = php.get("dirs") or ()
-            src = _find_php_dir(dirs)
-            port = int(php.get("port") or 0)
-            if not src:
-                self._restore(key, silent=True)
-                msg = (f"找到了 PHP（{Path(_php_exe()).name}），但没找到这个靶场的源码目录。\n\n"
-                       f"需要把 {' / '.join(dirs)} 这样的文件夹放进 phpStudy 的 WWW 目录"
-                       f"（或者 {app_dir() / 'labs'}）里，再点「一键配置环境」。\n\n"
-                       + (recipe.get("tips") or ""))
-                with self._lock:
-                    self._sessions[key] = {"state": "failed", "message": msg, "url": url}
-                self.changed.emit(key, "failed", msg)
+            if self._start_php(key, recipe):
                 return
-            if src and port:
-                proc = _popen(f'"{_php_exe()}" -S 127.0.0.1:{port} -t "{src}"')
-                if proc is not None:
-                    self._patch_state(key, created={"container": "", "pids": [proc.pid]})
-                    want_url = php.get("url") or url
-                    if self._wait_url(want_url, 20):
-                        with self._lock:
-                            self._sessions[key] = {"state": "running",
-                                                   "message": f"PHP 内置服务器已启动（{src.name}）",
-                                                   "url": want_url, "proc": proc}
-                        self.changed.emit(key, "running", f"PHP 内置服务器已启动（{src.name}）")
-                        return
-                    _kill_tree(proc.pid)
         elif cmd_start:
             self.changed.emit(key, "starting", "第 2/3 步：执行启动命令…")
             proc = _popen(cmd_start)
@@ -860,11 +1016,45 @@ class LocalLabManager(QObject):
 
         # ③ 起不来 → 还原已做的部分，提示自行配置
         self._restore(key, silent=True)
-        tips = recipe.get("tips") or "请自行准备运行环境（phpStudy / Docker / 或手动起服务）后重试。"
-        msg = "无法自动进入，请自行配置靶场环境。\n\n" + tips
+        tips = recipe.get("tips") or ("先点详情页上的「一键安装 PHP 运行时」和「一键下载靶场源码」，"
+                                      "再点「一键配置环境」。")
+        msg = "这个靶场还起不来。\n\n" + tips
         with self._lock:
             self._sessions[key] = {"state": "failed", "message": msg, "url": url}
         self.changed.emit(key, "failed", msg)
+
+    def _start_php(self, key: str, recipe: dict) -> bool:
+        """用本机（或软件自带）PHP 内置服务器起靶场；成功返回 True"""
+        php = recipe.get("php") or {}
+        url = str(recipe.get("url") or "")
+        self.changed.emit(key, "starting", "第 3/3 步：启动 PHP 内置服务器…")
+        dirs = php.get("dirs") or ()
+        src = _find_php_dir(dirs)
+        port = int(php.get("port") or 0)
+        exe = _php_exe()
+        if not src:
+            msg = (f"找到 PHP 了（{Path(exe).name}），但还没下载这个靶场的源码。\n\n"
+                   "点详情页上的「一键下载靶场源码」，会自动下到本软件自己的 labs 目录，"
+                   "下完再点「一键配置环境」即可。\n\n"
+                   + (recipe.get("tips") or ""))
+            with self._lock:
+                self._sessions[key] = {"state": "failed", "message": msg, "url": url}
+            self.changed.emit(key, "failed", msg)
+            return False
+        if exe and src and port:
+            proc = _popen(f'"{exe}" -S 127.0.0.1:{port} -t "{src}"')
+            if proc is not None:
+                self._patch_state(key, created={"container": "", "pids": [proc.pid]})
+                want_url = php.get("url") or url
+                if self._wait_url(want_url, 20):
+                    with self._lock:
+                        self._sessions[key] = {"state": "running",
+                                               "message": f"PHP 内置服务器已启动（{src.name}）",
+                                               "url": want_url, "proc": proc}
+                    self.changed.emit(key, "running", f"PHP 内置服务器已启动（{src.name}）")
+                    return True
+                _kill_tree(proc.pid)
+        return False
 
     def _wait_url(self, url: str, seconds: float) -> bool:
         end = time.time() + seconds

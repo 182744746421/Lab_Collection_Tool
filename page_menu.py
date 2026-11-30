@@ -655,9 +655,10 @@ class PageMenu(QWidget):
         env_row = QHBoxLayout()
         env_row.setSpacing(8)
         self.btn_dl_docker = QPushButton("一键下载 Docker Desktop")
-        self.btn_dl_php = QPushButton("一键下载 phpStudy 面板")
+        self.btn_php = QPushButton("一键安装 PHP 运行时")
+        self.btn_src = QPushButton("一键下载靶场源码")
         self.btn_env_refresh = QPushButton("重新检测")
-        for b in (self.btn_dl_docker, self.btn_dl_php, self.btn_env_refresh):
+        for b in (self.btn_dl_docker, self.btn_php, self.btn_src, self.btn_env_refresh):
             b.setObjectName("EnvButton")
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(32)
@@ -666,7 +667,8 @@ class PageMenu(QWidget):
         env_lay.addLayout(env_row)
 
         self.btn_dl_docker.clicked.connect(lambda: self._download_env("docker"))
-        self.btn_dl_php.clicked.connect(lambda: self._download_env("phpstudy"))
+        self.btn_php.clicked.connect(self._install_php)
+        self.btn_src.clicked.connect(self._install_src)
         self.btn_env_refresh.clicked.connect(self._env_refresh_or_cancel)
         self.env_box.hide()
         lay.addWidget(self.env_box)
@@ -911,7 +913,11 @@ class PageMenu(QWidget):
         if state == "starting":
             text, color = "准备中：备份 → 启动 → 打开…", c["warn"]
         elif state == "running":
-            text, color = "运行中 · 关闭靶场或点「退出并还原」后，环境自动回到启动前", c["ok"]
+            from core import local_lab
+            run_url = local_lab.manager().url_of((self._current_item or {}).get("name", ""))
+            text = (f"运行中：{run_url} · 关闭靶场或点「退出并还原」后，环境自动回到启动前"
+                    if run_url else "运行中 · 关闭靶场或点「退出并还原」后，环境自动回到启动前")
+            color = c["ok"]
         elif state == "failed":
             text, color = message.replace("\n\n", "  "), c["error"]
         else:
@@ -936,34 +942,94 @@ class PageMenu(QWidget):
         running = env["docker"]
         installed = env.get("docker_installed")
         has_php = env["php"]
+        key = (self._current_item or {}).get("lab") or ""
+        src_ready = local_lab.lab_source_ready(key) if key else ""
+        has_src = bool(src_ready)
+
         self.btn_dl_docker.setEnabled(not installed)
         self.btn_dl_docker.setText("Docker 已安装 ✓" if installed else "一键下载 Docker Desktop")
-        self.btn_dl_php.setEnabled(not has_php)
-        self.btn_dl_php.setText("PHP 已就绪 ✓" if has_php else "一键下载 phpStudy 面板")
+        self.btn_php.setEnabled(not has_php)
+        self.btn_php.setText("PHP 已就绪 ✓" if has_php else "一键安装 PHP 运行时")
+        self.btn_src.setEnabled(not has_src)
+        self.btn_src.setText("源码已就位 ✓" if has_src else "一键下载靶场源码")
 
-        if running:
+        rec = self._recipe or {}
+        rec_docker = bool(rec.get("docker"))
+        if has_php and not rec_docker:
+            tail = ("源码已就位，点「一键配置环境」就会用 PHP 内置服务器起来。"
+                    if has_src else "还缺点东西：先点「一键下载靶场源码」，再点「一键配置环境」。")
+            self.env_hint.setText(f"PHP 运行时已就绪：{env['php_exe']}<br>"
+                                  f"<span style='color:#8B93A7'>{tail}</span>")
+        elif running:
             self.env_hint.setText("Docker 引擎正在运行，可以直接点「一键配置环境」。")
+        elif has_php:
+            self.env_hint.setText(
+                f"PHP 运行时已就绪：{env['php_exe']}<br>"
+                "<span style='color:#8B93A7'>这个靶场要先点「一键下载靶场源码」，再点「一键配置环境」。</span>")
         elif installed:
             self.env_hint.setText(
                 "Docker 已经装了，但引擎没启动 —— 直接点「一键配置环境」，会自动帮你启动 Docker Desktop"
                 "（首次 1~2 分钟）。")
-        elif has_php:
-            self.env_hint.setText(
-                f"检测到 PHP：{env['php_exe']}<br>"
-                "<span style='color:#8B93A7'>点「一键配置环境」会用 PHP 内置服务器启动，"
-                "靶场源码文件夹要放在 phpStudy 的 WWW 目录里。</span>")
         else:
-            client = env.get("phpstudy_client") or ""
-            extra = ""
-            if client:
-                extra = ("<br><span style='color:#8B93A7'>小皮面板已经装了（" + client +
-                         "），但里面还没装 PHP 套件：打开小皮面板 → 软件管理 → 装 PHP 8 + MySQL，"
-                         "然后回来点「重新检测」。</span>")
             pages = (f'<a href="{local_lab.PACKAGES["docker"]["page"]}" style="color:#4C7DFF;">Docker 官网</a>'
-                     f'　<a href="{local_lab.PACKAGES["phpstudy"]["page"]}" style="color:#4C7DFF;">小皮面板官网</a>')
+                     f'　<a href="{local_lab.PACKAGES["php"]["page"]}" style="color:#4C7DFF;">PHP 官网</a>')
             self.env_hint.setText(
-                "本机没检测到可用的 Docker 引擎，也没有 PHP 运行时 —— 下载装一个，装完点「重新检测」。" + extra
-                + f"<br><span style='color:#8B93A7'>下载太慢的话，用浏览器直接下会快很多：{pages}</span>")
+                "本机没有可用的 Docker 引擎，也没有 PHP 运行时。<br>"
+                "点「一键安装 PHP 运行时」（约 30 MB，免安装、解压即用）再点「一键下载靶场源码」，"
+                "不用去任何面板里装东西。" + 
+                (f"<br><span style='color:#8B93A7'>已有小皮面板：{env.get('phpstudy_client')}"
+                 "（面板里没装 PHP 套件，本软件不依赖它）</span>" if env.get("phpstudy_client") else "")
+                + f"<br><span style='color:#8B93A7'>下载太慢时可用浏览器直接下：{pages}</span>")
+
+    def _install_php(self) -> None:
+        if self._dl and not self._dl.get("done"):
+            return
+        from core import local_lab
+        self._dl = {"kind": "php", "label": "PHP 运行时", "pct": 0, "received": 0, "total": 0,
+                    "done": False, "path": "", "err": "", "flag": None, "speed": 0.0,
+                    "last_recv": 0, "last_t": 0, "stall": 0}
+        import time
+        self._dl["last_t"] = time.time()
+        self.btn_dl_docker.setEnabled(False)
+        self.btn_php.setEnabled(False)
+        self.btn_src.setEnabled(False)
+        self.btn_env_refresh.setText("取消安装")
+        self.env_hint.setText("正在下载 PHP 运行时（约 30 MB）…")
+        self._dl_timer.start()
+
+        def prog(received, total, pct):
+            self._dl.update({"received": received, "total": total, "pct": pct})
+
+        def done(path, err):
+            self._dl.update({"done": True, "path": path, "err": err})
+
+        self._dl["flag"] = local_lab.install_php_runtime(prog, done)
+
+    def _install_src(self) -> None:
+        if self._dl and not self._dl.get("done"):
+            return
+        from core import local_lab
+        key = (self._current_item or {}).get("lab") or ""
+        if not key:
+            return
+        import time
+        self._dl = {"kind": "src", "label": "靶场源码", "pct": 0, "received": 0, "total": 0,
+                    "done": False, "path": "", "err": "", "flag": None, "speed": 0.0,
+                    "last_recv": 0, "last_t": time.time(), "stall": 0}
+        self.btn_dl_docker.setEnabled(False)
+        self.btn_php.setEnabled(False)
+        self.btn_src.setEnabled(False)
+        self.btn_env_refresh.setText("取消下载")
+        self.env_hint.setText("正在通过加速通道下载靶场源码…")
+        self._dl_timer.start()
+
+        def prog(received, total, pct):
+            self._dl.update({"received": received, "total": total, "pct": pct})
+
+        def done(path, err):
+            self._dl.update({"done": True, "path": path, "err": err})
+
+        self._dl["flag"] = local_lab.install_lab_source(key, prog, done)
 
     def _download_env(self, key: str) -> None:
         if self._dl and not self._dl.get("done"):
@@ -975,7 +1041,8 @@ class PageMenu(QWidget):
                     "received": 0, "total": 0, "done": False, "path": "", "err": "",
                     "flag": None, "speed": 0.0, "last_recv": 0, "last_t": time.time(), "stall": 0}
         self.btn_dl_docker.setEnabled(False)
-        self.btn_dl_php.setEnabled(False)
+        self.btn_php.setEnabled(False)
+        self.btn_src.setEnabled(False)
         self.btn_env_refresh.setText("取消下载")
         self.env_hint.setText(f"正在连接 {self._dl['label']} 的下载服务器…（{pkg.get('size','')}）")
         self._dl_timer.start()
@@ -1039,17 +1106,29 @@ class PageMenu(QWidget):
 
         self._dl_timer.stop()
         self.btn_env_refresh.setText("重新检测")
+        kind = d.get("kind") or ""
         if d.get("err") == "已取消":
-            self.env_hint.setText("已取消下载。")
+            self.env_hint.setText("已取消，什么都没改。")
             self._refresh_env()
             return
         if d.get("err"):
-            self.env_hint.setText("下载失败，可以打开官网手动下载。")
+            self.env_hint.setText("失败了，可以重新点一次按钮重试。")
             self._refresh_env()
-            dialogs.warn(self, "下载失败", f"没能下载成功：{d.get('err')}")
+            dialogs.warn(self, "失败", f"没能完成：{d.get('err')}")
             return
 
         path = d.get("path") or ""
+        if kind == "php":
+            self.env_hint.setText(f"PHP 运行时已就绪：{path}")
+            self._refresh_env(force=True)
+            dialogs.info(self, "PHP 就绪", "PHP 运行时已经装好，现在点「一键配置环境」就能直接起靶场。")
+            return
+        if kind == "src":
+            self.env_hint.setText(f"靶场源码已解压到：{path}")
+            self._refresh_env(force=True)
+            dialogs.info(self, "源码就位", "靶场源码已经解压好，现在点「一键配置环境」就能直接起靶场。")
+            return
+
         self.env_hint.setText(f"已下载到：{path}")
         self._refresh_env()
         if path and dialogs.ask(self, "下载完成", f"安装包已存到\n{path}\n\n现在打开安装程序吗？"):
