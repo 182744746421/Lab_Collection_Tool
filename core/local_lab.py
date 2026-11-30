@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -140,6 +141,122 @@ def detect_env() -> dict:
 
 
 _cancel_flags: dict[str, threading.Event] = {}
+_NO_WINDOW = 0x08000000
+
+
+def _curl_exe() -> str:
+    """优先用系统自带 curl.exe 下载（比 Python 直连快得多，且能断点续传）"""
+    for p in (shutil.which("curl.exe"), shutil.which("curl"),
+              os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")):
+        if p and os.path.isfile(p):
+            return p
+    return ""
+
+
+def _probe_total(url: str) -> int:
+    curl = _curl_exe()
+    if not curl:
+        return 0
+    try:
+        out = subprocess.run([curl, "-sIL", "--max-time", "8", url], capture_output=True,
+                             text=True, timeout=15, creationflags=_NO_WINDOW).stdout or ""
+        lens = re.findall(r"(?im)^content-length:\s*(\d+)", out)
+        return int(lens[-1]) if lens else 0
+    except Exception:
+        return 0
+
+
+def _curl_parallel(curl: str, url: str, part: Path, total: int, flag: threading.Event,
+                   on_progress, n: int = 6) -> None:
+    """用 curl 分段并发下载（单连接会被服务器限速，6 路能快一个数量级）"""
+    seg_dir = part.parent / (part.name + ".segs")
+    shutil.rmtree(seg_dir, ignore_errors=True)
+    seg_dir.mkdir(parents=True, exist_ok=True)
+
+    def size(p: Path) -> int:
+        try:
+            return p.stat().st_size
+        except Exception:
+            return 0
+
+    if not total:
+        proc = subprocess.Popen([curl, "-sL", "--fail", "-o", str(part), url],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=_NO_WINDOW)
+        try:
+            while proc.poll() is None:
+                if flag.is_set():
+                    raise RuntimeError("已取消")
+                if on_progress:
+                    on_progress(size(part), 0, 0)
+                time.sleep(0.4)
+        finally:
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+        if proc.returncode != 0:
+            raise RuntimeError("下载失败")
+        return
+
+    plan = [(total * i // n, total * (i + 1) // n - 1) for i in range(n)]
+    files = [seg_dir / f"{i}.bin" for i in range(n)]
+    procs: list = [None] * n
+    tries = [0] * n
+    try:
+        while True:
+            if flag.is_set():
+                raise RuntimeError("已取消")
+            pending = False
+            for i, (s, e) in enumerate(plan):
+                if size(files[i]) >= e - s + 1:
+                    continue
+                p = procs[i]
+                if p is not None and p.poll() is None:
+                    pending = True
+                    continue
+                if p is not None:
+                    tries[i] += 1
+                    if tries[i] >= 3:
+                        raise RuntimeError("网络反复中断，下载失败 —— 可以点「用浏览器下载」")
+                procs[i] = subprocess.Popen(
+                    [curl, "-sL", "--fail", "--max-time", "90", "-r", f"{s}-{e}",
+                     "-o", str(files[i]), url],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+                pending = True
+            got = sum(size(f) for f in files)
+            if on_progress:
+                on_progress(min(got, total), total, int(min(got, total) * 100 / total))
+            if not pending:
+                break
+            time.sleep(0.4)
+
+        with open(part, "wb") as out:
+            for i in range(n):
+                with open(files[i], "rb") as r:
+                    shutil.copyfileobj(r, out)
+    finally:
+        for p in procs:
+            if p is not None and p.poll() is None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
+        for p in procs:
+            if p is not None:
+                try:
+                    p.wait(timeout=3)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+        for _ in range(3):
+            shutil.rmtree(seg_dir, ignore_errors=True)
+            if not seg_dir.exists():
+                break
+            time.sleep(0.4)
 
 
 def download_async(key: str, on_progress=None, on_done=None) -> threading.Event:
@@ -156,27 +273,70 @@ def download_async(key: str, on_progress=None, on_done=None) -> threading.Event:
         name = pkg.get("filename") or (key + ".exe")
         target = DOWNLOAD_DIR / name
         part = DOWNLOAD_DIR / (name + ".part")
+        ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126 Safari/537.36"
+        total = 0
+        fails = 0
+
+        def size(p):
+            try:
+                return p.stat().st_size
+            except Exception:
+                return 0
+
         try:
             DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                total = int(r.headers.get("Content-Length") or 0)
-                received = 0
-                with open(part, "wb") as f:
-                    while True:
+            curl = _curl_exe()
+            if curl:
+                total = _probe_total(url)
+                _curl_parallel(curl, url, part, total, flag, on_progress)
+            else:
+                while True:
+                    if flag.is_set():
+                        raise RuntimeError("已取消")
+                    have = size(part)
+                    if total and have >= total:
+                        break
+                    if fails >= 8:
+                        raise RuntimeError("网络反复中断，下载失败（可点「用浏览器下载」）")
+                    headers = {"User-Agent": ua}
+                    if have:
+                        headers["Range"] = f"bytes={have}-"
+                    try:
+                        req = urllib.request.Request(url, headers=headers)
+                        with urllib.request.urlopen(req, timeout=20) as r:
+                            if have and getattr(r, "status", 200) != 206:
+                                have = 0                     # 服务器不支持续传，从头下
+                            cr = r.headers.get("Content-Range") or ""
+                            if have and "/" in cr:
+                                total = int(cr.split("/")[-1])
+                            elif not total:
+                                total = have + int(r.headers.get("Content-Length") or 0)
+                            mode = "ab" if have else "wb"
+                            with open(part, mode) as f:
+                                while True:
+                                    if flag.is_set():
+                                        raise RuntimeError("已取消")
+                                    chunk = r.read(256 * 1024)
+                                    if not chunk:
+                                        break
+                                    f.write(chunk)
+                                    have += len(chunk)
+                                    fails = 0
+                                    if on_progress:
+                                        try:
+                                            on_progress(have, total, int(have * 100 / total) if total else 0)
+                                        except Exception:
+                                            pass
+                    except Exception:
                         if flag.is_set():
                             raise RuntimeError("已取消")
-                        chunk = r.read(1024 * 512)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                        received += len(chunk)
-                        pct = int(received * 100 / total) if total else 0
-                        if on_progress:
-                            try:
-                                on_progress(received, total, pct)
-                            except Exception:
-                                pass
+                        fails += 1
+                        time.sleep(min(3.0, 0.6 * fails))
+                        continue
+                    if size(part) >= (total or 1):
+                        break
+                    fails += 1
+
             if flag.is_set():
                 raise RuntimeError("已取消")
             if part.exists():

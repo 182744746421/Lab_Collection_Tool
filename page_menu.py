@@ -647,6 +647,9 @@ class PageMenu(QWidget):
         self.env_hint = QLabel("")
         self.env_hint.setObjectName("EnvHint")
         self.env_hint.setWordWrap(True)
+        self.env_hint.setTextFormat(Qt.RichText)
+        self.env_hint.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.env_hint.setOpenExternalLinks(True)
         env_lay.addWidget(self.env_hint)
 
         env_row = QHBoxLayout()
@@ -941,20 +944,25 @@ class PageMenu(QWidget):
         elif has_php:
             self.env_hint.setText("已检测到 PHP，可以直接点「一键配置环境」（没有数据库的靶场可能报 MySQL 错误）。")
         else:
-            self.env_hint.setText("本机没检测到 Docker / PHP —— 先下一键下载装一个，装完点「重新检测」再启动。")
+            pages = (f'<a href="{local_lab.PACKAGES["docker"]["page"]}">Docker 官网</a>'
+                     f'　<a href="{local_lab.PACKAGES["phpstudy"]["page"]}">小皮面板官网</a>')
+            self.env_hint.setText(
+                "本机没检测到 Docker / PHP —— 先点上面的按钮下载装一个，装完点「重新检测」再启动。"
+                f"<br><span style='color:#8B93A7'>下载太慢的话，用浏览器直接下会快很多：{pages}</span>")
 
     def _download_env(self, key: str) -> None:
         if self._dl and not self._dl.get("done"):
             return
+        import time
         from core import local_lab
         pkg = local_lab.PACKAGES.get(key) or {}
         self._dl = {"key": key, "label": pkg.get("label", key), "pct": 0,
                     "received": 0, "total": 0, "done": False, "path": "", "err": "",
-                    "flag": None}
+                    "flag": None, "speed": 0.0, "last_recv": 0, "last_t": time.time(), "stall": 0}
         self.btn_dl_docker.setEnabled(False)
         self.btn_dl_php.setEnabled(False)
         self.btn_env_refresh.setText("取消下载")
-        self.env_hint.setText(f"正在下载 {self._dl['label']}（{pkg.get('size','')}）…")
+        self.env_hint.setText(f"正在连接 {self._dl['label']} 的下载服务器…（{pkg.get('size','')}）")
         self._dl_timer.start()
 
         def prog(received, total, pct):
@@ -975,14 +983,43 @@ class PageMenu(QWidget):
         self._refresh_env()
 
     def _on_dl_tick(self) -> None:
+        import time
         d = self._dl or {}
         if not d.get("done"):
-            mb = d.get("received", 0) / 1048576
-            total_mb = d.get("total", 0) / 1048576
-            if total_mb:
-                self.env_hint.setText(f"正在下载 {d.get('label')}：{mb:.0f} / {total_mb:.0f} MB（{d.get('pct', 0)}%）")
+            now = time.time()
+            recv = d.get("received", 0)
+            prev = d.get("last_recv", 0)
+            if recv > prev:
+                dt = max(0.5, now - d.get("last_t", now))
+                if prev > 0:
+                    inst = (recv - prev) / 1048576 / dt
+                    spd = d.get("speed") or 0.0
+                    d["speed"] = inst if spd <= 0 else spd * 0.5 + inst * 0.5
+                d["last_recv"] = recv
+                d["last_t"] = now
+                d["stall"] = 0
             else:
-                self.env_hint.setText(f"正在下载 {d.get('label')}：{mb:.0f} MB")
+                d["stall"] = d.get("stall", 0) + 1
+                d["speed"] = (d.get("speed") or 0.0) * 0.6
+
+            mb = recv / 1048576
+            total_mb = d.get("total", 0) / 1048576
+            spd = d.get("speed") or 0.0
+            label = d.get("label")
+            if d.get("stall", 0) >= 6:
+                self.env_hint.setText(
+                    f"网速卡住了（已下 {mb:.0f} MB），正在自动重连续传，不用重新下…")
+                return
+            if total_mb:
+                tail = ""
+                if spd >= 0.05:
+                    left = (total_mb - mb) / spd
+                    tail = (f" · {spd:.1f} MB/s · 剩余约 {left:.0f} 秒" if left < 120
+                            else f" · {spd:.1f} MB/s · 剩余约 {left / 60:.0f} 分钟")
+                self.env_hint.setText(
+                    f"正在下载 {label}：{mb:.0f} / {total_mb:.0f} MB（{d.get('pct', 0)}%）{tail}")
+            else:
+                self.env_hint.setText(f"正在下载 {label}：{mb:.0f} MB · {spd:.1f} MB/s")
             return
 
         self._dl_timer.stop()
