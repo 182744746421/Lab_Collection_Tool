@@ -928,27 +928,42 @@ class PageMenu(QWidget):
         self._sync_lab_buttons("starting", "正在准备环境…")
 
     # ------------------------------------------------------------ 环境下载
-    def _refresh_env(self) -> None:
+    def _refresh_env(self, force: bool = False) -> None:
         from core import local_lab
         if self._dl and not self._dl.get("done"):
             return                      # 下载中，别被覆盖
-        env = local_lab.detect_env()
-        has_docker, has_php = env["docker"], env["php"]
-        self.btn_dl_docker.setEnabled(not has_docker)
-        self.btn_dl_docker.setText("Docker 已安装 ✓" if has_docker else "一键下载 Docker Desktop")
+        env = local_lab.detect_env(force=force)
+        running = env["docker"]
+        installed = env.get("docker_installed")
+        has_php = env["php"]
+        self.btn_dl_docker.setEnabled(not installed)
+        self.btn_dl_docker.setText("Docker 已安装 ✓" if installed else "一键下载 Docker Desktop")
         self.btn_dl_php.setEnabled(not has_php)
         self.btn_dl_php.setText("PHP 已就绪 ✓" if has_php else "一键下载 phpStudy 面板")
 
-        if has_docker:
-            self.env_hint.setText("已检测到 Docker，可以直接点「一键配置环境」。")
+        if running:
+            self.env_hint.setText("Docker 引擎正在运行，可以直接点「一键配置环境」。")
+        elif installed:
+            self.env_hint.setText(
+                "Docker 已经装了，但引擎没启动 —— 直接点「一键配置环境」，会自动帮你启动 Docker Desktop"
+                "（首次 1~2 分钟）。")
         elif has_php:
-            self.env_hint.setText("已检测到 PHP，可以直接点「一键配置环境」（没有数据库的靶场可能报 MySQL 错误）。")
+            self.env_hint.setText(
+                f"检测到 PHP：{env['php_exe']}<br>"
+                "<span style='color:#8B93A7'>点「一键配置环境」会用 PHP 内置服务器启动，"
+                "靶场源码文件夹要放在 phpStudy 的 WWW 目录里。</span>")
         else:
+            client = env.get("phpstudy_client") or ""
+            extra = ""
+            if client:
+                extra = ("<br><span style='color:#8B93A7'>小皮面板已经装了（" + client +
+                         "），但里面还没装 PHP 套件：打开小皮面板 → 软件管理 → 装 PHP 8 + MySQL，"
+                         "然后回来点「重新检测」。</span>")
             pages = (f'<a href="{local_lab.PACKAGES["docker"]["page"]}" style="color:#4C7DFF;">Docker 官网</a>'
                      f'　<a href="{local_lab.PACKAGES["phpstudy"]["page"]}" style="color:#4C7DFF;">小皮面板官网</a>')
             self.env_hint.setText(
-                "本机没检测到 Docker / PHP —— 先点上面的按钮下载装一个，装完点「重新检测」再启动。"
-                f"<br><span style='color:#8B93A7'>下载太慢的话，用浏览器直接下会快很多：{pages}</span>")
+                "本机没检测到可用的 Docker 引擎，也没有 PHP 运行时 —— 下载装一个，装完点「重新检测」。" + extra
+                + f"<br><span style='color:#8B93A7'>下载太慢的话，用浏览器直接下会快很多：{pages}</span>")
 
     def _download_env(self, key: str) -> None:
         if self._dl and not self._dl.get("done"):
@@ -980,7 +995,7 @@ class PageMenu(QWidget):
             flag.set()
             self.env_hint.setText("已取消下载。")
             return
-        self._refresh_env()
+        self._refresh_env(force=True)
 
     def _on_dl_tick(self) -> None:
         import time
@@ -1072,10 +1087,18 @@ class PageMenu(QWidget):
 
     # ------------------------------------------------------------ 打开 / 复制
     def _open_current_url(self) -> None:
-        if not self._current_url:
+        url = self._current_url
+        if self._recipe:
+            try:
+                from core import local_lab
+                key = (self._current_item or {}).get("name", "")
+                url = local_lab.manager().url_of(key) or url
+            except Exception:
+                pass
+        if not url:
             return
-        QDesktopServices.openUrl(QUrl(self._current_url))
-        self.range_opened.emit(self._current_url)
+        QDesktopServices.openUrl(QUrl(url))
+        self.range_opened.emit(url)
 
     def _copy_url_to_clipboard(self) -> None:
         if not self._current_url:

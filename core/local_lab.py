@@ -104,11 +104,12 @@ SEARCH_ROOTS = [
     app_dir() / "local_labs",
     Path.home() / "Desktop",
     Path.home() / "Downloads",
-    Path("D:/phpstudy_pro/WWW"), Path("C:/phpstudy_pro/WWW"),
-    Path("D:/phpstudy/WWW"), Path("C:/phpstudy/WWW"),
-    Path("D:/xampp/htdocs"), Path("C:/xampp/htdocs"),
-    Path("D:/phpStudy/PHPTutorial/WWW"), Path("C:/phpStudy/PHPTutorial/WWW"),
 ]
+for _dr in ("C", "D", "E", "F", "G"):
+    for _sub in ("phpstudy_pro/WWW", "phpStudy/WWW", "phpstudy/WWW", "PhpStudy/WWW",
+                 "PhpStudy/PHPTutorial/WWW", "xampp/htdocs", "wamp64/www", "wamp/www",
+                 "laragon/www", "phpstudy/www"):
+        SEARCH_ROOTS.append(Path(f"{_dr}/{_sub}"))
 
 STATE_DIR = app_dir() / "cache"
 STATE_FILE = STATE_DIR / "lab_state.json"
@@ -135,9 +136,36 @@ PACKAGES: dict[str, dict] = {
 }
 
 
-def detect_env() -> dict:
-    """本机现成的运行环境：docker / php"""
-    return {"docker": bool(_docker_ok()), "php": bool(_php_exe())}
+def _phpstudy_client() -> str:
+    """小皮/phpStudy 面板客户端装在哪（装了客户端但没装 PHP 套件时用来提示）"""
+    drives = [os.environ.get("SystemDrive", "C:")[:2]] + ["D:", "E:", "F:", "G:"]
+    for dr in drives:
+        for sub in ("phpstudy/xp-term", "phpStudy/xp-term", "phpstudy_pro", "phpStudy",
+                    "phpstudy", "PhpStudy"):
+            try:
+                p = Path(f"{dr}/{sub}")
+                if p.exists():
+                    return str(p)
+            except Exception:
+                continue
+    return ""
+
+
+def detect_env(force: bool = False) -> dict:
+    """本机现成的运行环境（force=True 时重新扫描，不读缓存）"""
+    dex = _docker_exe(force)
+    running = bool(dex) and _docker_ok()
+    pex = _php_exe(force)
+    return {
+        "docker": running,
+        "docker_installed": bool(dex),
+        "docker_exe": dex,
+        "docker_running": running,
+        "desktop_exe": _docker_desktop_exe(),
+        "php": bool(pex),
+        "php_exe": pex,
+        "phpstudy_client": _phpstudy_client(),
+    }
 
 
 _cancel_flags: dict[str, threading.Event] = {}
@@ -432,44 +460,177 @@ def _docker_ok() -> bool:
     return code == 0
 
 
+def ensure_docker(notify=None, timeout: float = 180.0) -> bool:
+    """Docker 引擎没跑就把它拉起来；已装未启动时这一步很关键"""
+    if _docker_ok():
+        return True
+    exe = _docker_desktop_exe()
+    if not exe:
+        return False
+    if notify:
+        notify("正在启动 Docker Desktop…（第一次启动要 1~2 分钟，请稍等）")
+    try:
+        os.startfile(exe)
+    except Exception:
+        try:
+            subprocess.Popen([exe], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=CREATE_NO_WINDOW)
+        except Exception:
+            return False
+    end = time.time() + timeout
+    while time.time() < end:
+        if _docker_ok():
+            return True
+        time.sleep(6)
+    return _docker_ok()
+
+
+# 国内 Docker Hub 代理，直连 docker.io 拉不动时依次尝试（1ms.run 实测可用）
+_DOCKER_MIRRORS = ("docker.1ms.run", "docker.m.daocloud.io")
+
+
+def _docker_pull(image: str, notify=None, timeout: float = 1200.0) -> bool:
+    """docker pull，把进度行回抛给界面（不然拉镜像时界面一片空白）"""
+    exe = _docker_exe()
+    if not exe:
+        return False
+    try:
+        proc = subprocess.Popen([exe, "pull", image], stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        return False
+    last = {"line": "", "t": 0.0}
+
+    def reader() -> None:
+        try:
+            for line in proc.stdout:
+                s = (line or "").strip()
+                if not s:
+                    continue
+                last["line"] = s
+                if notify and time.time() - last["t"] > 1.0:
+                    last["t"] = time.time()
+                    try:
+                        notify(s[:120])
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    threading.Thread(target=reader, daemon=True).start()
+    end = time.time() + timeout
+    while proc.poll() is None:
+        if time.time() > end:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            break
+        time.sleep(0.8)
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+    return proc.returncode == 0
+
+
+def _image_candidates(image: str) -> list:
+    if not image:
+        return []
+    # 国内镜像代理优先（docker.io 直连基本拉不动），最后再试官方名
+    return [f"{m}/{image}" for m in _DOCKER_MIRRORS] + [image]
+
+
 _DOCKER_CACHE: list = []
 
 
-def _docker_exe() -> str:
-    """docker 命令：PATH 里没有就去 Docker Desktop 的默认目录找"""
-    if _DOCKER_CACHE:
+def _docker_exe(force: bool = False) -> str:
+    """docker 命令：PATH 里没有就去 Docker Desktop 的常见安装目录找"""
+    if _DOCKER_CACHE and not force:
         return _DOCKER_CACHE[0]
-    exe = shutil.which("docker") or ""
+    _DOCKER_CACHE.clear()
+    exe = shutil.which("docker.exe") or shutil.which("docker") or ""
     if not exe:
-        for p in (Path("C:/Program Files/Docker/Docker/resources/bin/docker.exe"),
-                  Path("D:/Program Files/Docker/Docker/resources/bin/docker.exe")):
-            if p.exists():
-                exe = str(p)
-                break
+        local = os.environ.get("LOCALAPPDATA") or ""
+        pf = os.environ.get("PROGRAMFILES") or r"C:\Program Files"
+        cands = []
+        if local:
+            cands.append(Path(local) / "Programs" / "DockerDesktop" / "resources" / "bin" / "docker.exe")
+            cands.append(Path(local) / "Programs" / "Docker" / "resources" / "bin" / "docker.exe")
+        cands.append(Path(pf) / "Docker" / "Docker" / "resources" / "bin" / "docker.exe")
+        for drive in ("C", "D", "E", "F", "G"):
+            cands.append(Path(f"{drive}:/Program Files/Docker/Docker/resources/bin/docker.exe"))
+        for p in cands:
+            try:
+                if p.is_file():
+                    exe = str(p)
+                    break
+            except Exception:
+                continue
     _DOCKER_CACHE.append(exe)
+    if exe:
+        # 把 docker 所在目录（同时放着 docker-credential-desktop.exe）放进 PATH，
+        # 否则 docker 会报 "error getting credentials"
+        _dir = os.path.dirname(exe)
+        if _dir and _dir not in os.environ.get("PATH", "").split(os.pathsep):
+            os.environ["PATH"] = _dir + os.pathsep + os.environ.get("PATH", "")
     return exe
+
+
+def _docker_desktop_exe() -> str:
+    """Docker Desktop 主程序（用来把引擎拉起来）"""
+    local = os.environ.get("LOCALAPPDATA") or ""
+    pf = os.environ.get("PROGRAMFILES") or r"C:\Program Files"
+    cands = []
+    if local:
+        cands.append(Path(local) / "Programs" / "DockerDesktop" / "Docker Desktop.exe")
+    cands.append(Path(pf) / "Docker" / "Docker" / "Docker Desktop.exe")
+    for p in cands:
+        try:
+            if p.is_file():
+                return str(p)
+        except Exception:
+            continue
+    return ""
 
 
 _PHP_CACHE: list = []
 
 
-def _php_exe() -> str:
-    """php 命令：PATH 里没有就去 phpStudy / XAMPP / WAMP 的目录里翻"""
-    if _PHP_CACHE:
+def _php_exe(force: bool = False) -> str:
+    """php 命令：PATH 没有就去各盘 phpStudy / XAMPP / WAMP / Laragon 里翻"""
+    if _PHP_CACHE and not force:
         return _PHP_CACHE[0]
-    exe = shutil.which("php") or ""
+    _PHP_CACHE.clear()
+    exe = shutil.which("php.exe") or shutil.which("php") or ""
     if not exe:
-        roots = [Path("C:/phpstudy_pro"), Path("D:/phpstudy_pro"),
-                 Path("C:/phpStudy"), Path("D:/phpStudy"),
-                 Path("C:/xampp"), Path("D:/xampp"),
-                 Path("C:/wamp64"), Path("D:/wamp64")]
+        drives = [os.environ.get("SystemDrive", "C:")[:2]]
+        for d in ("D", "E", "F", "G"):
+            if Path(f"{d}:/").exists():
+                drives.append(f"{d}:")
+        roots = []
+        for dr in drives:
+            for name in ("phpstudy_pro", "phpStudy", "phpstudy", "xampp", "wamp64", "wamp",
+                         "laragon", "phpstudy_pro/WWW", "PhpStudy/PHPTutorial"):
+                roots.append(Path(f"{dr}/{name}"))
         for root in roots:
             try:
-                if not root.exists():
+                if not root.is_dir():
                     continue
-                for hit in root.rglob("php.exe"):
-                    exe = str(hit)
-                    break
+            except Exception:
+                continue
+            try:
+                for dirpath, dirnames, filenames in os.walk(str(root)):
+                    depth = os.path.relpath(dirpath, str(root)).count(os.sep)
+                    if depth > 5:
+                        dirnames[:] = []
+                        continue
+                    dirnames[:] = [d for d in dirnames
+                                   if d.lower() not in ("resources", "node_modules", "cache", "tmp", "log")]
+                    if "php.exe" in [f.lower() for f in filenames]:
+                        exe = os.path.join(dirpath, "php.exe")
+                        break
             except Exception:
                 pass
             if exe:
@@ -602,15 +763,43 @@ class LocalLabManager(QObject):
         info = self._backup(key, recipe, "docker" if docker else ("php" if php else "cmd"))
 
         # ② 起环境
-        if docker and _docker_ok():
-            self.changed.emit(key, "starting", "第 2/3 步：启动容器（首次会拉镜像，可能要几分钟）…")
+        if docker:
+            self.changed.emit(key, "starting", "第 2/3 步：检查 Docker 引擎…")
+            if not ensure_docker(lambda m: self.changed.emit(key, "starting", m)):
+                self._restore(key, silent=True)
+                msg = ("Docker Desktop 已装但引擎没起来（或没装成功）。\n\n"
+                       "手动打开 Docker Desktop，等左下角显示 Running 后再点「一键配置环境」。\n\n"
+                       + (recipe.get("tips") or ""))
+                with self._lock:
+                    self._sessions[key] = {"state": "failed", "message": msg, "url": url}
+                self.changed.emit(key, "failed", msg)
+                return
+
             name = docker.get("container")
             image = docker.get("image")
             ports = docker.get("ports") or ""
             want_url = docker.get("url") or url
+            got_image = ""
+            for cand in _image_candidates(image):
+                self.changed.emit(key, "starting", f"正在拉镜像 {cand}…（首次较慢，能看到进度就不算卡住）")
+                if _docker_pull(cand, lambda m: self.changed.emit(key, "starting", m)):
+                    got_image = cand
+                    break
+            if not got_image:
+                self._restore(key, silent=True)
+                msg = ("镜像拉不下来（docker.io 在国内经常被墙）。\n\n"
+                       "可以在 Docker Desktop 设置里配一个镜像加速源，或手动执行：\n"
+                       f"docker pull docker.m.daocloud.io/{image}\n\n"
+                       + (recipe.get("tips") or ""))
+                with self._lock:
+                    self._sessions[key] = {"state": "failed", "message": msg, "url": url}
+                self.changed.emit(key, "failed", msg)
+                return
+
+            self.changed.emit(key, "starting", "第 3/3 步：启动容器…")
             if _docker_exists(name):
                 _run(f"{_dk()} rm -f {name}", timeout=30)      # 上次残留，先清掉（不删镜像）
-            code, out = _run(f"{_dk()} run -d --name {name} -p {ports} {image}", timeout=600)
+            code, out = _run(f"{_dk()} run -d --name {name} -p {ports} {got_image}", timeout=180)
             if code == 0:
                 self._patch_state(key, created={"container": name, "pids": []})
                 ok = self._wait_url(want_url, 120)
@@ -620,12 +809,24 @@ class LocalLabManager(QObject):
                     self.changed.emit(key, "running", "容器已启动")
                     return
                 _run(f"{_dk()} rm -f {name}", timeout=30)
+                out = "容器起来了但网站没响应（端口被占用？）"
             else:
                 out = out[-300:]
         elif php and _php_exe():
             self.changed.emit(key, "starting", "第 2/3 步：启动 PHP 内置服务器…")
-            src = _find_php_dir(php.get("dirs") or ())
+            dirs = php.get("dirs") or ()
+            src = _find_php_dir(dirs)
             port = int(php.get("port") or 0)
+            if not src:
+                self._restore(key, silent=True)
+                msg = (f"找到了 PHP（{Path(_php_exe()).name}），但没找到这个靶场的源码目录。\n\n"
+                       f"需要把 {' / '.join(dirs)} 这样的文件夹放进 phpStudy 的 WWW 目录"
+                       f"（或者 {app_dir() / 'labs'}）里，再点「一键配置环境」。\n\n"
+                       + (recipe.get("tips") or ""))
+                with self._lock:
+                    self._sessions[key] = {"state": "failed", "message": msg, "url": url}
+                self.changed.emit(key, "failed", msg)
+                return
             if src and port:
                 proc = _popen(f'"{_php_exe()}" -S 127.0.0.1:{port} -t "{src}"')
                 if proc is not None:
