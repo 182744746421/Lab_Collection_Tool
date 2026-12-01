@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 
-from PySide6.QtCore import Qt, QUrl, Signal, QSize, QByteArray
+from PySide6.QtCore import Qt, QUrl, Signal, QSize, QByteArray, QTimer
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout,
@@ -460,6 +460,10 @@ class PageMenu(QWidget):
         self._current_category_info = None
         self._current_item: dict | None = None
         self._recipe: dict | None = None
+        # 打开靶场时的加载动画
+        self._overlay = None
+        self._pending_open = ""
+        self._pending_err = ""
 
         self.diff_color_map = {
             "入门": "#5E8F73",
@@ -930,8 +934,56 @@ class PageMenu(QWidget):
         if not self._recipe or not self._current_item:
             return
         from core import local_lab
-        local_lab.manager().start(self._current_item["name"], self._recipe)
+
+        name = self._current_item["name"]
+        st = local_lab.manager().status(name)
+        state = st.get("state", "idle")
+
+        ov = self._show_loading(name)
+        if state == "running":                       # 已经跑着 → 直接连入
+            self._pending_open = local_lab.manager().url_of(name) or self._current_url
+            ov.set_stage("环境已在运行，正在连入…")
+            QTimer.singleShot(1150, lambda: ov.finish(True, "已连入靶场"))
+            return
+        if state == "starting":                      # 后台已经在准备
+            self._pending_open = self._current_url
+            ov.set_stage("环境正在准备中，稍等一下…")
+            return
+
+        self._pending_open = self._current_url
+        ov.set_stage("第 1/3 步：备份当前环境…")
+        local_lab.manager().start(name, self._recipe)
         self._sync_lab_buttons("starting", "正在准备环境…")
+
+    # ------------------------------------------------------------ 加载动画
+    def _show_loading(self, name: str, kind: str = "本地靶场"):
+        from core.loading_overlay import LabLoadingOverlay
+        self._kill_loading()
+        win = self.window()
+        ov = LabLoadingOverlay(win, name=name, kind=kind)
+        ov.finished.connect(self._on_loading_finished)
+        self._overlay = ov
+        ov.start()
+        return ov
+
+    def _kill_loading(self) -> None:
+        if self._overlay is not None:
+            old, self._overlay = self._overlay, None
+            try:
+                old.hide()
+                old.deleteLater()
+            except Exception:
+                pass
+
+    def _on_loading_finished(self, ok: bool) -> None:
+        url, err = self._pending_open, self._pending_err
+        self._pending_open, self._pending_err = "", ""
+        self._kill_loading()
+        if ok and url:
+            QDesktopServices.openUrl(QUrl(url))
+            self.range_opened.emit(url)
+        elif err:
+            dialogs.warn(self, "无法自动进入", err)
 
     # ------------------------------------------------------------ 环境下载
     def _refresh_env(self, force: bool = False) -> None:
@@ -1158,26 +1210,35 @@ class PageMenu(QWidget):
                 url = local_lab.manager().url_of(key) or self._current_url
             except Exception:
                 url = self._current_url
-            if url:
+            if not url:
+                return
+            if self._overlay is not None:
+                self._pending_open = url
+                self._overlay.finish(True, "靶场已就绪，正在打开…")
+            else:
                 QDesktopServices.openUrl(QUrl(url))
                 self.range_opened.emit(url)
         elif state == "failed":
-            dialogs.warn(self, "无法自动进入", message)
+            if self._overlay is not None:
+                self._pending_open = ""
+                self._pending_err = message
+                self._overlay.abort("环境没起来，看下面的提示")
+            else:
+                dialogs.warn(self, "无法自动进入", message)
 
     # ------------------------------------------------------------ 打开 / 复制
     def _open_current_url(self) -> None:
         url = self._current_url
         if self._recipe:
-            try:
-                from core import local_lab
-                key = (self._current_item or {}).get("name", "")
-                url = local_lab.manager().url_of(key) or url
-            except Exception:
-                pass
+            # 本地靶场：走启动/连入流程，动画跟着真实进度收尾
+            self._lab_start()
+            return
         if not url:
             return
-        QDesktopServices.openUrl(QUrl(url))
-        self.range_opened.emit(url)
+        ov = self._show_loading((self._current_item or {}).get("name", "在线靶场"), "在线靶场")
+        ov.set_stage("正在打开官网…")
+        self._pending_open = url
+        QTimer.singleShot(880, lambda: ov.finish(True, "页面已就绪"))
 
     def _copy_url_to_clipboard(self) -> None:
         if not self._current_url:
