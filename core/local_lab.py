@@ -131,9 +131,17 @@ PACKAGES: dict[str, dict] = {
     "docker": {
         "label": "Docker Desktop",
         "filename": "Docker Desktop Installer.exe",
-        "url": "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe",
+        # 国内几个大镜像站（阿里云/华为云/清华/中科大/南大）实测都没有 Docker Desktop
+        # 安装包目录（404 或只有 Directory 门户页），所以安装包只能走官网 CDN，
+        # 这里按顺序试两个官网入口；国内提速靠“镜像拉取走可信镜像站”（见 _DOCKER_MIRRORS）
+        "url": "https://desktop.docker.com/win/stable/amd64/Docker%20Desktop%20Installer.exe",
+        "urls": [
+            "https://desktop.docker.com/win/stable/amd64/Docker%20Desktop%20Installer.exe",
+            "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe",
+        ],
         "page": "https://www.docker.com/products/docker-desktop/",
         "size": "约 600 MB，装完自带 PHP/MySQL 一键镜像",
+        "note": "安装包只有官网源（国内镜像站无镜像）",
     },
     "phpstudy": {
         "label": "phpStudy 面板（小皮）",
@@ -184,11 +192,43 @@ def _phpstudy_client() -> str:
     return ""
 
 
-def detect_env(force: bool = False) -> dict:
-    """本机现成的运行环境（force=True 时重新扫描，不读缓存）"""
+def detect_env(force: bool = False, log=None) -> dict:
+    """本机现成的运行环境（force=True 时重新扫描，不读缓存）
+
+    log：可选回调，检测过程每一步都会回调一句中文说明（界面拿去当实时日志显示）。
+    """
+    t0 = time.time()
+
+    def say(msg: str) -> None:
+        if not log:
+            return
+        try:
+            log(f"[{time.strftime('%H:%M:%S')}] {msg}")
+        except Exception:
+            pass
+
+    say("① 查找 Docker 命令（PATH / Program Files / 各盘 Docker\\Docker\\resources\\bin）")
     dex = _docker_exe(force)
-    running = bool(dex) and _docker_ok()
+    running = False
+    if dex:
+        say(f"　✓ 找到 docker.exe：{dex}")
+        say("② 检查 Docker 引擎是否在运行（docker info）")
+        running = _docker_ok()
+        say("　✓ 引擎已响应，可以直接跑容器" if running else
+            "　✗ 引擎没响应 —— Docker Desktop 装了但没启动")
+    else:
+        say("　✗ 没找到 docker.exe，本机没装 Docker")
+
+    say("③ 查找 PHP 运行时（软件自带 runtime / PATH / phpstudy·xampp·wamp·laragon）")
     pex = _php_exe(force)
+    ver = ""
+    if pex:
+        ver = php_runs(pex)
+        say(f"　{'✓ PHP ' + ver if ver else '✗ 文件在但跑不起来（php -v 失败）'}：{pex}")
+    else:
+        say("　✗ 没找到能跑的 php.exe")
+
+    say(f"④ 检测完成，用时 {time.time() - t0:.1f}s")
     return {
         "docker": running,
         "docker_installed": bool(dex),
@@ -197,7 +237,7 @@ def detect_env(force: bool = False) -> dict:
         "desktop_exe": _docker_desktop_exe(),
         "php": bool(pex),
         "php_exe": pex,
-        "php_version": php_runs(pex) if pex else "",
+        "php_version": ver,
         "php_bundled": bool(pex) and Path(pex).parent == RUNTIME_DIR,
         "phpstudy_client": _phpstudy_client(),
     }
@@ -322,17 +362,19 @@ def _curl_parallel(curl: str, url: str, part: Path, total: int, flag: threading.
             time.sleep(0.4)
 
 
-def download_async(key: str, on_progress=None, on_done=None) -> threading.Event:
+def download_async(key: str, on_progress=None, on_done=None, on_note=None) -> threading.Event:
     """后台把安装包下到「下载」文件夹，返回取消开关。
 
     on_progress(received, total, percent)；on_done(path, error)，用户取消时 error="已取消"。
+    on_note(str)：下载源的说明（试过的地址、最终用哪个），界面拿去写日志。
     """
     flag = threading.Event()
     _cancel_flags[key] = flag
 
     def worker() -> None:
         pkg = PACKAGES.get(key) or {}
-        url = pkg.get("url") or ""
+        cands = [u for u in (pkg.get("urls") or []) if u] or ([pkg["url"]] if pkg.get("url") else [])
+        url = cands[0] if cands else ""
         name = pkg.get("filename") or (key + ".exe")
         target = DOWNLOAD_DIR / name
         part = DOWNLOAD_DIR / (name + ".part")
@@ -350,6 +392,26 @@ def download_async(key: str, on_progress=None, on_done=None) -> threading.Event:
             DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
             curl = _curl_exe()
             if curl:
+                # 多个地址时按顺序探一下谁真的能连（镜像站 / 官网 CDN 自动选择）
+                if len(cands) > 1:
+                    for u in cands:
+                        if flag.is_set():
+                            raise RuntimeError("已取消")
+                        total = _probe_total(u)
+                        if total:
+                            url = u
+                            if on_note:
+                                try:
+                                    on_note(f"下载源可用：{u.split('/')[2]}（{total / 1048576:.0f} MB）")
+                                except Exception:
+                                    pass
+                            break
+                    else:
+                        if on_note:
+                            try:
+                                on_note("所有下载源都没响应，按第一个地址重试")
+                            except Exception:
+                                pass
                 total = _probe_total(url)
                 _curl_parallel(curl, url, part, total, flag, on_progress)
             else:
@@ -418,6 +480,8 @@ def download_async(key: str, on_progress=None, on_done=None) -> threading.Event:
             except Exception:
                 pass
             err = "已取消" if flag.is_set() else str(e)
+            if err != "已取消" and pkg.get("page"):
+                err += f"\n可以到官网用浏览器下：{pkg['page']}"
             if on_done:
                 on_done("", err)
         finally:
@@ -659,8 +723,27 @@ def ensure_docker(notify=None, timeout: float = 180.0) -> bool:
     return _docker_ok()
 
 
-# 国内 Docker Hub 代理，直连 docker.io 拉不动时依次尝试（1ms.run 实测可用）
-_DOCKER_MIRRORS = ("docker.1ms.run", "docker.m.daocloud.io")
+# 国内可信 Docker 镜像站（按可信度与服务稳定性排序，均已实测可拉取官方镜像）
+#   DaoCloud 是 Docker 官方合作伙伴；1Panel 是国内开源面板官方源；1ms.run 为社区加速源
+_DOCKER_MIRRORS = ("docker.m.daocloud.io", "docker.1panel.live", "docker.1ms.run")
+_DOCKER_MIRROR_NAMES = {
+    "docker.m.daocloud.io": "DaoCloud 道客（Docker 官方合作伙伴）",
+    "docker.1panel.live": "1Panel 官方镜像加速",
+    "docker.1ms.run": "1ms.run 社区镜像加速",
+}
+
+
+def docker_mirror_label(host: str) -> str:
+    """镜像站的中文说明，给界面写日志用"""
+    h = (host or "").split("/")[0]
+    return _DOCKER_MIRROR_NAMES.get(h, h)
+
+
+def _image_candidates(image: str) -> list:
+    if not image:
+        return []
+    # 国内可信镜像站优先（docker.io 直连基本拉不动），最后再试官方名
+    return [f"{m}/{image}" for m in _DOCKER_MIRRORS] + [image]
 
 
 def _docker_pull(image: str, notify=None, timeout: float = 1200.0) -> bool:
@@ -707,13 +790,6 @@ def _docker_pull(image: str, notify=None, timeout: float = 1200.0) -> bool:
     except Exception:
         pass
     return proc.returncode == 0
-
-
-def _image_candidates(image: str) -> list:
-    if not image:
-        return []
-    # 国内镜像代理优先（docker.io 直连基本拉不动），最后再试官方名
-    return [f"{m}/{image}" for m in _DOCKER_MIRRORS] + [image]
 
 
 _DOCKER_CACHE: list = []
@@ -1004,7 +1080,10 @@ class LocalLabManager(QObject):
             want_url = docker.get("url") or url
             got_image = ""
             for cand in _image_candidates(image):
-                self.changed.emit(key, "starting", f"正在拉镜像 {cand}…（首次较慢，能看到进度就不算卡住）")
+                host = cand.split("/")[0]
+                src = (f"· {docker_mirror_label(host)}" if "." in host
+                       else "· Docker 官方源（国内通常连不上）")
+                self.changed.emit(key, "starting", f"正在拉镜像 {cand} {src}…（首次较慢，能看到进度就不算卡住）")
                 if _docker_pull(cand, lambda m: self.changed.emit(key, "starting", m)):
                     got_image = cand
                     break

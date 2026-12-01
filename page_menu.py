@@ -13,8 +13,8 @@ import os
 from PySide6.QtCore import Qt, QUrl, Signal, QSize, QByteArray, QTimer
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem,
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPushButton, QStackedWidget, QTextBrowser, QTextEdit,
                                QToolButton, QVBoxLayout, QWidget)
 
@@ -161,6 +161,8 @@ QPushButton#SecondaryButton:hover {{ border-color: {c['accent2']}; }}
 QPushButton#SecondaryButton:disabled {{ color: {c['muted']}; }}
 QLabel#LabStatus {{ font-size: 13px; color: {c['muted']}; background: transparent; }}
 QLabel#EnvHint {{ font-size: 12px; color: {c['muted']}; background: transparent; }}
+QLabel#EnvLog {{ font-size: 11px; color: {c['muted']}; background: transparent; }}
+QLabel#EnvLinks {{ font-size: 11px; color: {c['muted']}; background: transparent; }}
 QPushButton#EnvButton {{
     font-size: 12px; font-weight: 600; color: {c['text']};
     background: {c['field']}; border: 1px solid {c['border2']}; border-radius: 8px;
@@ -451,10 +453,17 @@ QFrame#HLine {{ background: {c['border']}; border: none; }}
 class PageMenu(QWidget):
     """靶场导航菜单页面，供主程序调用"""
     range_opened = Signal(str)
+    env_log_sig = Signal(str)        # 后台检测线程 → 界面日志
+    env_done_sig = Signal(object)    # 后台检测线程 → 检测结果 dict
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("PageMenu")
+        self._env_log: list = []
+        self._env_conclusion = ""
+        self._env_detecting = False
+        self.env_log_sig.connect(self._env_log_append)
+        self.env_done_sig.connect(self._env_detect_done)
         self._history: list = []
         self._current_url = ""
         self._current_category_info = None
@@ -656,18 +665,31 @@ class PageMenu(QWidget):
         self.env_hint.setOpenExternalLinks(True)
         env_lay.addWidget(self.env_hint)
 
-        env_row = QHBoxLayout()
-        env_row.setSpacing(8)
+        env_row = QGridLayout()
+        env_row.setHorizontalSpacing(8)
+        env_row.setVerticalSpacing(2)
+        env_row.setContentsMargins(0, 0, 0, 0)
         self.btn_dl_docker = QPushButton("一键下载 Docker Desktop")
         self.btn_php = QPushButton("一键安装 PHP 运行时")
         self.btn_src = QPushButton("一键下载靶场源码")
         self.btn_env_refresh = QPushButton("重新检测")
-        for b in (self.btn_dl_docker, self.btn_php, self.btn_src, self.btn_env_refresh):
+        for i, b in enumerate((self.btn_dl_docker, self.btn_php, self.btn_src, self.btn_env_refresh)):
             b.setObjectName("EnvButton")
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(32)
-            env_row.addWidget(b)
-        env_row.addStretch()
+            env_row.addWidget(b, 0, i)
+
+        # 官网下载地址：常显在两个按钮正下方（国内没有安装包镜像时，用户能自己去官网下）
+        self.lbl_page_docker = QLabel("")
+        self.lbl_page_php = QLabel("")
+        for i, lb in enumerate((self.lbl_page_docker, self.lbl_page_php)):
+            lb.setObjectName("EnvLinks")
+            lb.setTextFormat(Qt.RichText)
+            lb.setTextInteractionFlags(Qt.TextBrowserInteraction)
+            lb.setOpenExternalLinks(True)
+            lb.setToolTip("打不开软件里的下载时，点这里的地址用浏览器直接下")
+            env_row.addWidget(lb, 1, i)
+        env_row.setColumnStretch(4, 1)
         env_lay.addLayout(env_row)
 
         self.btn_dl_docker.clicked.connect(lambda: self._download_env("docker"))
@@ -990,7 +1012,62 @@ class PageMenu(QWidget):
         from core import local_lab
         if self._dl and not self._dl.get("done"):
             return                      # 下载中，别被覆盖
-        env = local_lab.detect_env(force=force)
+        if self._env_detecting:
+            return
+        if not force:
+            self._apply_env(local_lab.detect_env())   # 走缓存，快，切换靶场时用
+            return
+        # 「重新检测」：docker info / php -v 要跑几秒，放后台线程，过程日志实时写进 env_hint
+        import threading
+        import time
+        self._env_detecting = True
+        self._env_log = [f"[{time.strftime('%H:%M:%S')}] 开始重新检测（不使用旧缓存）"]
+        self.btn_env_refresh.setEnabled(False)
+        self.btn_env_refresh.setText("检测中…")
+        self._render_env_hint("正在检测本机环境…<br>"
+                              "<span style='color:#8B93A7'>一路会扫描 Docker 与 PHP，通常 1~3 秒</span>")
+
+        def work() -> None:
+            try:
+                env = local_lab.detect_env(force=True, log=lambda m: self.env_log_sig.emit(m))
+            except Exception as e:      # 检测自己炸了也不能把界面卡死
+                self.env_log_sig.emit(f"✗ 检测过程出错：{e}")
+                env = None
+            self.env_done_sig.emit(env)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _env_log_append(self, line: str) -> None:
+        self._env_log.append(line)
+        self._env_log = self._env_log[-14:]
+        self._render_env_hint(self._env_conclusion or "正在检测本机环境…")
+
+    def _env_detect_done(self, env) -> None:
+        import time
+        self._env_detecting = False
+        self.btn_env_refresh.setEnabled(True)
+        self.btn_env_refresh.setText("重新检测")
+        if env is None:
+            self._env_log_append(f"[{time.strftime('%H:%M:%S')}] ✗ 检测失败")
+            self._render_env_hint("检测失败了 —— 可以再点一次「重新检测」，或直接看下面的日志。")
+            return
+        self._apply_env(env)
+
+    def _render_env_hint(self, conclusion: str = "") -> None:
+        """env_hint 区域 = 一句结论 + 检测日志（日志永远在最下面，重检后就刷新）"""
+        blocks = []
+        if conclusion:
+            blocks.append(conclusion)
+        if self._env_log:
+            lines = "<br>".join(
+                f"<span style='font-size:11px;color:#7B849B;font-family:Consolas,monospace'>{l}</span>"
+                for l in self._env_log)
+            blocks.append("<span style='color:#4C7DFF'>检测日志</span>"
+                          "<span style='color:#8B93A7'>（每次点「重新检测」都会重刷）</span><br>" + lines)
+        self.env_hint.setText("<br><br>".join(blocks))
+
+    def _apply_env(self, env: dict) -> None:
+        from core import local_lab
         running = env["docker"]
         installed = env.get("docker_installed")
         has_php = env["php"]
@@ -1005,6 +1082,13 @@ class PageMenu(QWidget):
         self.btn_src.setEnabled(not has_src)
         self.btn_src.setText("源码已就位 ✓" if has_src else "一键下载靶场源码")
 
+        # 按钮下面常显官网下载地址（国内没有安装包镜像，慢/失败时用浏览器直接下）
+        d_page = local_lab.PACKAGES["docker"]["page"]
+        p_page = local_lab.PACKAGES["php"]["page"]
+        link = "style='color:#4C7DFF'"
+        self.lbl_page_docker.setText(f'Docker 官网：<a href="{d_page}" {link}>{d_page}</a>')
+        self.lbl_page_php.setText(f'PHP 官网：<a href="{p_page}" {link}>{p_page}</a>')
+
         rec = self._recipe or {}
         rec_docker = bool(rec.get("docker"))
         php_ver = env.get("php_version") or ""
@@ -1012,28 +1096,28 @@ class PageMenu(QWidget):
         if has_php and not rec_docker:
             tail = ("源码已就位，点「一键配置环境」就会用 PHP 内置服务器起来。"
                     if has_src else "还缺点东西：先点「一键下载靶场源码」，再点「一键配置环境」。")
-            self.env_hint.setText(f"{php_label}：{env['php_exe']}<br>"
-                                  f"<span style='color:#8B93A7'>{tail}</span>")
+            hint = (f"{php_label}：{env['php_exe']}<br>"
+                    f"<span style='color:#8B93A7'>{tail}</span>")
         elif running:
-            self.env_hint.setText("Docker 引擎正在运行，可以直接点「一键配置环境」。")
+            hint = ("Docker 引擎已在运行（靶场本身还没启动），可以直接点「一键配置环境」；"
+                    "镜像会走国内可信镜像站拉取。")
         elif has_php:
-            self.env_hint.setText(
-                f"{php_label}：{env['php_exe']}<br>"
-                "<span style='color:#8B93A7'>这个靶场要先点「一键下载靶场源码」，再点「一键配置环境」。</span>")
+            hint = (f"{php_label}：{env['php_exe']}<br>"
+                    "<span style='color:#8B93A7'>这个靶场要先点「一键下载靶场源码」，再点「一键配置环境」。</span>")
         elif installed:
-            self.env_hint.setText(
-                "Docker 已经装了，但引擎没启动 —— 直接点「一键配置环境」，会自动帮你启动 Docker Desktop"
-                "（首次 1~2 分钟）。")
+            hint = ("Docker 已经装了，但引擎没启动 —— 直接点「一键配置环境」，会自动帮你启动 Docker Desktop"
+                    "（首次 1~2 分钟）。")
         else:
-            pages = (f'<a href="{local_lab.PACKAGES["docker"]["page"]}" style="color:#4C7DFF;">Docker 官网</a>'
-                     f'　<a href="{local_lab.PACKAGES["php"]["page"]}" style="color:#4C7DFF;">PHP 官网</a>')
-            self.env_hint.setText(
+            hint = (
                 "本机没有可用的 Docker 引擎，也没有 PHP 运行时。<br>"
                 "点「一键安装 PHP 运行时」（约 30 MB，免安装、解压即用）再点「一键下载靶场源码」，"
-                "不用去任何面板里装东西。" + 
-                (f"<br><span style='color:#8B93A7'>已有小皮面板：{env.get('phpstudy_client')}"
-                 "（面板里没装 PHP 套件，本软件不依赖它）</span>" if env.get("phpstudy_client") else "")
-                + f"<br><span style='color:#8B93A7'>下载太慢时可用浏览器直接下：{pages}</span>")
+                "不用去任何面板里装东西。"
+                + (f"<br><span style='color:#8B93A7'>已有小皮面板：{env.get('phpstudy_client')}"
+                   "（面板里没装 PHP 套件，本软件不依赖它）</span>" if env.get("phpstudy_client") else "")
+                + f"<br><span style='color:#8B93A7'>Docker Desktop 安装包国内没有镜像站，走官网 CDN；"
+                  f"下不动就点上面那个官网地址用浏览器下。</span>")
+        self._env_conclusion = hint
+        self._render_env_hint(hint)
 
     def _install_php(self) -> None:
         if self._dl and not self._dl.get("done"):
@@ -1098,7 +1182,10 @@ class PageMenu(QWidget):
         self.btn_php.setEnabled(False)
         self.btn_src.setEnabled(False)
         self.btn_env_refresh.setText("取消下载")
-        self.env_hint.setText(f"正在连接 {self._dl['label']} 的下载服务器…（{pkg.get('size','')}）")
+        self._env_conclusion = (f"正在连接 {self._dl['label']} 的下载服务器…（{pkg.get('size','')}）")
+        self._env_log.append(f"[{time.strftime('%H:%M:%S')}] 开始下载 {self._dl['label']}："
+                             f"{pkg.get('size', '')}")
+        self._render_env_hint(self._env_conclusion)
         self._dl_timer.start()
 
         def prog(received, total, pct):
@@ -1107,7 +1194,10 @@ class PageMenu(QWidget):
         def done(path, err):
             self._dl.update({"done": True, "path": path, "err": err})
 
-        self._dl["flag"] = local_lab.download_async(key, prog, done)
+        def note(msg):
+            self.env_log_sig.emit(f"[{time.strftime('%H:%M:%S')}] {msg}")
+
+        self._dl["flag"] = local_lab.download_async(key, prog, done, note)
 
     def _env_refresh_or_cancel(self) -> None:
         """下载中 = 取消；空闲 = 重新检测环境"""

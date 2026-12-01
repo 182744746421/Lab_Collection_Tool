@@ -1,4 +1,4 @@
-﻿# 靶场工具 · Lab Collection Tool
+# 靶场工具 · Lab Collection Tool
 
 一个 Windows 桌面端（PySide6）的靶场集成工具：把 XSS-Labs、DVWA、Pikachu、SQLi-Labs、Upload-Labs、Juice Shop 收进一个界面，一键起环境、一键进浏览器、退出自动还原。
 
@@ -8,10 +8,10 @@
 
 | 文件 | 适合 | 说明 |
 |---|---|---|
-| `LabTool_v1.2.3_setup.exe` | 想省事 | 双击安装，装到 `Program Files\靶场工具`，自动建开始菜单/桌面快捷方式 |
-| `LabTool_v1.2.3_win64.zip` | 想便携 | 解压即用，不写注册表，删目录就干净 |
+| `LabTool_v1.2.4_setup.exe` | 想省事 | 双击安装，装到 `Program Files\靶场工具`，自动建开始菜单/桌面快捷方式 |
+| `LabTool_v1.2.4_win64.zip` | 想便携 | 解压即用，不写注册表，删目录就干净 |
 
-软件自带 **PHP 8.4 运行时** 和 **XSS-Labs 源码**，不需要装小皮面板、也不用自己装 PHP；走 Docker 的靶场才需要 Docker Desktop（软件里可一键下载）。
+软件自带 **PHP 8.4 运行时** 和 **XSS-Labs 源码**，不需要装小皮面板、也不用自己装 PHP；走 Docker 的靶场才需要 Docker Desktop（软件里可一键下载；安装包只有官网源，界面按钮下方常显官网地址，镜像拉取自动走国内可信镜像站）。
 
 ## 功能
 
