@@ -8,8 +8,8 @@
 
 | 文件 | 适合 | 说明 |
 |---|---|---|
-| `LabTool_v1.2.1_setup.exe` | 想省事 | 双击安装，装到 `Program Files\靶场工具`，自动建开始菜单/桌面快捷方式 |
-| `LabTool_v1.2.1_win64.zip` | 想便携 | 解压即用，不写注册表，删目录就干净 |
+| `LabTool_v1.2.2_setup.exe` | 想省事 | 双击安装，装到 `Program Files\靶场工具`，自动建开始菜单/桌面快捷方式 |
+| `LabTool_v1.2.2_win64.zip` | 想便携 | 解压即用，不写注册表，删目录就干净 |
 
 软件自带 **PHP 8.4 运行时** 和 **XSS-Labs 源码**，不需要装小皮面板、也不用自己装 PHP；走 Docker 的靶场才需要 Docker Desktop（软件里可一键下载）。
 
