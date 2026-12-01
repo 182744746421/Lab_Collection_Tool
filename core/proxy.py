@@ -81,6 +81,22 @@ def _refresh_wininet() -> None:
             pass
 
 
+def _netsh(args: list) -> bool:
+    """netsh winhttp 是机器级设置，只有管理员改得动。
+
+    没管理员权限时只为这一条命令弹一次 UAC，不把整个程序拖成管理员。
+    """
+    cmdline = "netsh " + " ".join(str(a) for a in args)
+    try:
+        try:
+            from .elevate import run_elevated
+        except Exception:
+            from core.elevate import run_elevated
+        return bool(run_elevated(cmdline, wait=True))
+    except Exception:
+        return False
+
+
 def set_windows_proxy(server: str, override: str) -> tuple[bool, str]:
     try:
         key = _reg_open(write=True)
@@ -89,8 +105,7 @@ def set_windows_proxy(server: str, override: str) -> tuple[bool, str]:
         winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, override)
         winreg.CloseKey(key)
         _refresh_wininet()
-        subprocess.run(["netsh", "winhttp", "import", "proxy", "source=ie"],
-                       capture_output=True, shell=True)
+        _netsh(["winhttp", "import", "proxy", "source=ie"])
         return True, "ok"
     except Exception as e:
         return False, str(e)
@@ -102,8 +117,7 @@ def disable_windows_proxy() -> tuple[bool, str]:
         winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
         winreg.CloseKey(key)
         _refresh_wininet()
-        subprocess.run(["netsh", "winhttp", "reset", "proxy"],
-                       capture_output=True, shell=True)
+        _netsh(["winhttp", "reset", "proxy"])
         return True, "ok"
     except Exception as e:
         return False, str(e)
@@ -117,8 +131,7 @@ def clear_windows_proxy() -> tuple[bool, str]:
         winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, "")
         winreg.CloseKey(key)
         _refresh_wininet()
-        subprocess.run(["netsh", "winhttp", "reset", "proxy"],
-                       capture_output=True, shell=True)
+        _netsh(["winhttp", "reset", "proxy"])
         return True, "ok"
     except Exception as e:
         return False, str(e)
@@ -146,11 +159,9 @@ def restore_system_proxy(backup: dict) -> tuple[bool, str]:
         winreg.CloseKey(key)
         _refresh_wininet()
         if backup.get("raw"):
-            subprocess.run(["netsh", "winhttp", "import", "proxy", "source=ie"],
-                           capture_output=True, shell=True)
+            _netsh(["winhttp", "import", "proxy", "source=ie"])
         else:
-            subprocess.run(["netsh", "winhttp", "reset", "proxy"],
-                           capture_output=True, shell=True)
+            _netsh(["winhttp", "reset", "proxy"])
         return True, "ok"
     except Exception as e:
         return False, str(e)

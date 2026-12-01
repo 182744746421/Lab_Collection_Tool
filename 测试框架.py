@@ -34,24 +34,6 @@ def is_admin() -> bool:
         return False
 
 
-def elevate():
-    script_path = os.path.realpath(__file__)
-    exe_path = sys.executable
-    # 直接传脚本路径，不再拼接argv[1:]，规避参数错乱
-    ret = ctypes.windll.shell32.ShellExecuteW(
-        None,
-        "runas",
-        exe_path,
-        f'"{script_path}"',
-        os.path.dirname(script_path),
-        1
-    )
-    if ret <= 32:
-        QMessageBox.critical(None, "权限失败", "获取管理员授权失败，请手动以管理员权限启动程序！")
-        sys.exit(1)
-    sys.exit(0)
-
-
 class Sidebar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -204,8 +186,8 @@ class MainWindow(QMainWindow):
             _dialogs.install()
         except Exception:
             pass
-        if not is_admin():
-            elevate()
+        # 启动不再强制提权：界面和读写 HKCU 代理都不需要管理员，
+        # 只有 netsh winhttp 那一步才按需弹 UAC（见 core/elevate.py）
 
         self.setWindowTitle("靶场工具")
         self.resize(1180, 720)
@@ -271,6 +253,7 @@ class MainWindow(QMainWindow):
                 self.show()
             self.raise_()
             self.activateWindow()
+            # pyrefly: ignore[missing-attribute]
             self.setWindowState((self.windowState() & ~Qt.WindowMinimized) | Qt.WindowActive)
         except Exception:
             pass

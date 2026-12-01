@@ -197,6 +197,8 @@ def detect_env(force: bool = False) -> dict:
         "desktop_exe": _docker_desktop_exe(),
         "php": bool(pex),
         "php_exe": pex,
+        "php_version": php_runs(pex) if pex else "",
+        "php_bundled": bool(pex) and Path(pex).parent == RUNTIME_DIR,
         "phpstudy_client": _phpstudy_client(),
     }
 
@@ -501,6 +503,7 @@ def install_php_runtime(on_progress=None, on_done=None) -> threading.Event:
             except Exception:
                 pass
             _PHP_CACHE.clear()
+            _PHP_RUN_CACHE.clear()
             exe = _php_exe(force=True)
             if on_done:
                 if exe:
@@ -767,22 +770,57 @@ def _docker_desktop_exe() -> str:
 
 
 _PHP_CACHE: list = []
+_PHP_RUN_CACHE: dict[str, str] = {}
+
+
+def php_runs(exe: str) -> str:
+    """真的能跑起来才算 PHP 就绪：返回版本号（如 "8.4.11"），跑不起来返回 ""
+    只判“文件存在”会把残缺运行时、面板里没装好的 php.exe 也算成就绪
+    """
+    if not exe:
+        return ""
+    exe = str(exe)
+    if not Path(exe).is_file():           # 文件被删/被换掉，缓存作废
+        _PHP_RUN_CACHE.pop(exe, None)
+        return ""
+    if exe in _PHP_RUN_CACHE:
+        return _PHP_RUN_CACHE[exe]
+    ver = ""
+    try:
+        r = subprocess.run([exe, "-v"], capture_output=True, timeout=8,
+                           creationflags=_NO_WINDOW)
+        out = (r.stdout or b"") + (r.stderr or b"")
+        txt = out.decode("utf-8", "ignore")
+        if r.returncode == 0:
+            m = re.search(r"PHP\s+([0-9]+\.[0-9]+\.[0-9]+)", txt)
+            if m:
+                ver = m.group(1)
+    except Exception:
+        ver = ""
+    _PHP_RUN_CACHE[exe] = ver
+    return ver
 
 
 def _php_exe(force: bool = False) -> str:
-    """php 命令：优先用软件自装的运行时，其次 PATH，最后翻各盘面板目录"""
+    """php 命令：优先用软件自装的运行时，其次 PATH，最后翻各盘面板目录
+    每个候选都要 `php -v` 真跑通才认，避免“没装也提示已就绪”
+    """
     if _PHP_CACHE and not force:
         return _PHP_CACHE[0]
     _PHP_CACHE.clear()
+    if force:
+        _PHP_RUN_CACHE.clear()
     exe = ""
     try:                                  # ① 软件自己装的免安装运行时（最快最稳）
         local = RUNTIME_DIR / "php.exe"
-        if local.is_file():
+        if local.is_file() and php_runs(str(local)):
             exe = str(local)
     except Exception:
         pass
     if not exe:
-        exe = shutil.which("php.exe") or shutil.which("php") or ""
+        cand = shutil.which("php.exe") or shutil.which("php") or ""
+        if cand and php_runs(cand):
+            exe = cand
     if not exe:
         drives = [os.environ.get("SystemDrive", "C:")[:2]]
         for d in ("D", "E", "F", "G"):
@@ -808,8 +846,10 @@ def _php_exe(force: bool = False) -> str:
                     dirnames[:] = [d for d in dirnames
                                    if d.lower() not in ("resources", "node_modules", "cache", "tmp", "log")]
                     if "php.exe" in [f.lower() for f in filenames]:
-                        exe = os.path.join(dirpath, "php.exe")
-                        break
+                        cand = os.path.join(dirpath, "php.exe")
+                        if php_runs(cand):        # 面板里半装/残缺的 php.exe 不算数
+                            exe = cand
+                            break
             except Exception:
                 pass
             if exe:

@@ -1007,16 +1007,18 @@ class PageMenu(QWidget):
 
         rec = self._recipe or {}
         rec_docker = bool(rec.get("docker"))
+        php_ver = env.get("php_version") or ""
+        php_label = f"PHP {php_ver} 运行时已就绪" if php_ver else "PHP 运行时已就绪"
         if has_php and not rec_docker:
             tail = ("源码已就位，点「一键配置环境」就会用 PHP 内置服务器起来。"
                     if has_src else "还缺点东西：先点「一键下载靶场源码」，再点「一键配置环境」。")
-            self.env_hint.setText(f"PHP 运行时已就绪：{env['php_exe']}<br>"
+            self.env_hint.setText(f"{php_label}：{env['php_exe']}<br>"
                                   f"<span style='color:#8B93A7'>{tail}</span>")
         elif running:
             self.env_hint.setText("Docker 引擎正在运行，可以直接点「一键配置环境」。")
         elif has_php:
             self.env_hint.setText(
-                f"PHP 运行时已就绪：{env['php_exe']}<br>"
+                f"{php_label}：{env['php_exe']}<br>"
                 "<span style='color:#8B93A7'>这个靶场要先点「一键下载靶场源码」，再点「一键配置环境」。</span>")
         elif installed:
             self.env_hint.setText(

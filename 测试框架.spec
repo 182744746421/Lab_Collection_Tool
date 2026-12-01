@@ -1,4 +1,4 @@
-# -*- mode: python ; coding: utf-8 -*-
+﻿# -*- mode: python ; coding: utf-8 -*-
 """靶场工具 打包配置（PyInstaller onedir）
 
 产物：dist\靶场工具\靶场工具.exe
@@ -56,7 +56,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    uac_admin=True,
+    uac_admin=False,
 )
 coll = COLLECT(
     exe,
@@ -67,3 +67,4 @@ coll = COLLECT(
     upx_exclude=[],
     name='靶场工具',
 )
+
