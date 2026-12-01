@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import re
 from PySide6.QtCore import QElapsedTimer, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QLinearGradient, QPainter,
                            QPainterPath, QPen, QRadialGradient)
@@ -53,6 +54,7 @@ class LabLoadingOverlay(QWidget):
         self._pct = 0.0              # 当前显示进度
         self._target = 0.0           # 目标进度
         self._stage = ""             # 外部塞进来的真实文案
+        self._step = -1              # 真实步骤序号（0/1/2），-1 表示还不知道
         self._done_mode = False      # finish() 后一路冲到 100
         self._ok = True
         self._hit = -1.0             # 命中动画进度，-1 表示还没开始
@@ -81,6 +83,15 @@ class LabLoadingOverlay(QWidget):
 
     def set_stage(self, text: str) -> None:
         self._stage = str(text or "").replace("\n\n", "  ")
+        # 文案里的“第 N/3 步”直接决定底部步骤条，避免上下两处各说各话
+        m = re.search(r"第\s*(\d+)\s*/\s*(\d+)\s*步", self._stage)
+        if m:
+            total = max(1, int(m.group(2)))
+            idx = max(0, min(total - 1, int(m.group(1)) - 1))
+            self._step = idx
+
+    def set_step(self, index: int) -> None:
+        self._step = max(0, min(2, int(index)))
 
     def set_progress(self, pct: float) -> None:
         self._target = max(self._target, min(99.0, float(pct)))
@@ -91,6 +102,7 @@ class LabLoadingOverlay(QWidget):
         self._ok = bool(ok)
         self._done_mode = True
         self._target = 100.0
+        self._step = 2               # 走到“打开页面”这一步
         if text:
             self._stage = text
 
@@ -379,7 +391,13 @@ class LabLoadingOverlay(QWidget):
     # -- 底部三段步骤条：备份 → 启动 → 打开
     def _paint_steps(self, w: int, h: int, s: float, pct: float, p: QPainter) -> None:
         steps = ("① 备份环境", "② 启动靶场", "③ 打开页面")
-        cur = 0 if pct < 20 else (1 if pct < 88 else 2)
+        # 步骤条跟真实步骤走；拿不到真实步骤时才退回按进度估
+        if self._step >= 0:
+            cur = self._step
+        else:
+            cur = 0 if pct < 20 else (1 if pct < 88 else 2)
+        if self._done_mode:
+            cur = 2
         f = QFont("Microsoft YaHei UI")
         f.setPixelSize(int(12.5 * s))
         p.setFont(f)

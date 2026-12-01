@@ -1203,6 +1203,9 @@ class PageMenu(QWidget):
         if not self._current_item or key != self._current_item.get("name"):
             return
         self._sync_lab_buttons(state, message)
+        # 真实阶段文案要同步给加载动画，否则上面还停在第一步、下面已经跳到第二步
+        if self._overlay is not None and message and state in ("starting", "running", "failed"):
+            self._overlay.set_stage(message)
         if state == "running":
             url = ""
             try:
