@@ -464,6 +464,7 @@ class PageMenu(QWidget):
         self._env_conclusion = ""
         self._env_detecting = False
         self._engine_busy = False
+        self._opened_key = ""        # 本次启动已经开过浏览器了？防止重复弹第二个标签
         self.env_log_sig.connect(self._env_log_append)
         self.env_done_sig.connect(self._env_detect_done)
         self.engine_done_sig.connect(self._engine_install_done)
@@ -963,6 +964,7 @@ class PageMenu(QWidget):
         name = self._current_item["name"]
         st = local_lab.manager().status(name)
         state = st.get("state", "idle")
+        self._opened_key = ""            # 用户主动点了一次，允许开一次浏览器
 
         ov = self._show_loading(name)
         if state == "running":                       # 已经跑着 → 直接连入
@@ -1005,6 +1007,11 @@ class PageMenu(QWidget):
         self._pending_open, self._pending_err = "", ""
         self._kill_loading()
         if ok and url:
+            k = (self._current_item or {}).get("name") or ""
+            if k and self._opened_key == k:      # 已经开过，别再来一个标签
+                return
+            if k:
+                self._opened_key = k
             QDesktopServices.openUrl(QUrl(url))
             self.range_opened.emit(url)
         elif err:
@@ -1367,18 +1374,23 @@ class PageMenu(QWidget):
         if self._overlay is not None and message and state in ("starting", "running", "failed"):
             self._overlay.set_stage(message)
         if state == "running":
+            if self._opened_key == key:       # 已经在这次启动里开过浏览器了
+                return                        # 监视器每秒也会发 running，不能每次都开一个标签
+            if message and ("正在自动还原" in message or "已关闭" in message):
+                return                        # 监视器发现端口没了，这不是“就绪”
             url = ""
             try:
                 from core import local_lab
-                url = local_lab.manager().url_of(key) or self._current_url
+                url = local_lab.manager().url_of(key)
             except Exception:
-                url = self._current_url
-            if not url:
+                url = ""
+            if not url:                       # 拿不到真实地址宁可不跳，别开一个空白的 127.0.0.1
                 return
             if self._overlay is not None:
                 self._pending_open = url
                 self._overlay.finish(True, "靶场已就绪，正在打开…")
             else:
+                self._opened_key = key
                 QDesktopServices.openUrl(QUrl(url))
                 self.range_opened.emit(url)
         elif state == "failed":
