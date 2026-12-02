@@ -455,6 +455,7 @@ class PageMenu(QWidget):
     range_opened = Signal(str)
     env_log_sig = Signal(str)        # 后台检测线程 → 界面日志
     env_done_sig = Signal(object)    # 后台检测线程 → 检测结果 dict
+    engine_done_sig = Signal(object) # WSL 装引擎线程 → (ok, message)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -462,8 +463,10 @@ class PageMenu(QWidget):
         self._env_log: list = []
         self._env_conclusion = ""
         self._env_detecting = False
+        self._engine_busy = False
         self.env_log_sig.connect(self._env_log_append)
         self.env_done_sig.connect(self._env_detect_done)
+        self.engine_done_sig.connect(self._engine_install_done)
         self._history: list = []
         self._current_url = ""
         self._current_category_info = None
@@ -669,7 +672,7 @@ class PageMenu(QWidget):
         env_row.setHorizontalSpacing(8)
         env_row.setVerticalSpacing(2)
         env_row.setContentsMargins(0, 0, 0, 0)
-        self.btn_dl_docker = QPushButton("一键下载 Docker Desktop")
+        self.btn_dl_docker = QPushButton("一键安装 Docker Engine（WSL2）")
         self.btn_php = QPushButton("一键安装 PHP 运行时")
         self.btn_src = QPushButton("一键下载靶场源码")
         self.btn_env_refresh = QPushButton("重新检测")
@@ -692,7 +695,7 @@ class PageMenu(QWidget):
         env_row.setColumnStretch(4, 1)
         env_lay.addLayout(env_row)
 
-        self.btn_dl_docker.clicked.connect(lambda: self._download_env("docker"))
+        self.btn_dl_docker.clicked.connect(self._install_docker_engine)
         self.btn_php.clicked.connect(self._install_php)
         self.btn_src.clicked.connect(self._install_src)
         self.btn_env_refresh.clicked.connect(self._env_refresh_or_cancel)
@@ -1014,6 +1017,8 @@ class PageMenu(QWidget):
             return                      # 下载中，别被覆盖
         if self._env_detecting:
             return
+        if self._engine_busy:
+            return                      # 正在装引擎，别去抢提示区
         if not force:
             self._apply_env(local_lab.detect_env())   # 走缓存，快，切换靶场时用
             return
@@ -1053,6 +1058,54 @@ class PageMenu(QWidget):
             return
         self._apply_env(env)
 
+    def _install_docker_engine(self) -> None:
+        """一键在 WSL2 Ubuntu 里装原生 Docker Engine（不下载 Desktop）"""
+        from core import local_lab
+        if self._engine_busy or self._env_detecting:
+            return
+        if self._dl and not self._dl.get("done"):
+            return
+        import threading
+        import time
+        self._engine_busy = True
+        self._engine_cancel = threading.Event()
+        self._env_log = [f"[{time.strftime('%H:%M:%S')}] 开始在 WSL {local_lab.WSL_DISTRO} 里安装 Docker Engine"]
+        self._env_conclusion = ""
+        self.btn_dl_docker.setEnabled(False)
+        self.btn_dl_docker.setText("正在安装 Docker Engine…")
+        self.btn_php.setEnabled(False)
+        self.btn_src.setEnabled(False)
+        self.btn_env_refresh.setEnabled(False)
+        self._render_env_hint("正在 WSL 里安装 Docker Engine…<br>"
+                              "<span style='color:#8B93A7'>apt 装 docker.io（约 80 MB），2~5 分钟；"
+                              "下面会一行行刷安装日志</span>")
+
+        def work() -> None:
+            try:
+                ok, msg = local_lab.install_docker_engine(
+                    log=lambda m: self.env_log_sig.emit(m),
+                    cancel=self._engine_cancel)
+            except Exception as e:          # 装崩了也不能把界面卡住
+                ok, msg = False, f"安装过程异常：{e}"
+            self.engine_done_sig.emit((ok, msg))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _engine_install_done(self, payload) -> None:
+        import time
+        ok, msg = payload if isinstance(payload, (tuple, list)) and len(payload) >= 2 else (False, str(payload))
+        self._engine_busy = False
+        self.btn_php.setEnabled(True)
+        self.btn_src.setEnabled(True)
+        self.btn_env_refresh.setEnabled(True)
+        self.env_log_sig.emit(f"[{time.strftime('%H:%M:%S')}] {'✓' if ok else '✗'} {msg}")
+        if ok:
+            self._render_env_hint("Docker Engine 已装进 WSL2 —— 现在点「一键配置环境」就能直接起靶场。")
+            self._refresh_env()
+            return
+        self._render_env_hint(f"没装成：{msg}")
+        self._refresh_env()
+
     def _render_env_hint(self, conclusion: str = "") -> None:
         """env_hint 区域 = 一句结论 + 检测日志（日志永远在最下面，重检后就刷新）"""
         blocks = []
@@ -1075,18 +1128,24 @@ class PageMenu(QWidget):
         src_ready = local_lab.lab_source_ready(key) if key else ""
         has_src = bool(src_ready)
 
+        backend = env.get("docker_backend") or ""
+        engine_ver = env.get("engine_version") or ""
         self.btn_dl_docker.setEnabled(not installed)
-        self.btn_dl_docker.setText("Docker 已安装 ✓" if installed else "一键下载 Docker Desktop")
+        if installed:
+            self.btn_dl_docker.setText(
+                f"Docker Engine {engine_ver} 已就绪 ✓" if engine_ver else "Docker 已安装 ✓")
+        else:
+            self.btn_dl_docker.setText("一键安装 Docker Engine（WSL2）")
         self.btn_php.setEnabled(not has_php)
         self.btn_php.setText("PHP 已就绪 ✓" if has_php else "一键安装 PHP 运行时")
         self.btn_src.setEnabled(not has_src)
         self.btn_src.setText("源码已就位 ✓" if has_src else "一键下载靶场源码")
 
-        # 按钮下面常显官网下载地址（国内没有安装包镜像，慢/失败时用浏览器直接下）
+        # 按钮下面常显官网文档地址（引擎装在 WSL 里，Desktop 不再参与）
         d_page = local_lab.PACKAGES["docker"]["page"]
         p_page = local_lab.PACKAGES["php"]["page"]
         link = "style='color:#4C7DFF'"
-        self.lbl_page_docker.setText(f'Docker 官网：<a href="{d_page}" {link}>{d_page}</a>')
+        self.lbl_page_docker.setText(f'Docker 引擎文档：<a href="{d_page}" {link}>{d_page}</a>')
         self.lbl_page_php.setText(f'PHP 官网：<a href="{p_page}" {link}>{p_page}</a>')
 
         rec = self._recipe or {}
@@ -1099,23 +1158,32 @@ class PageMenu(QWidget):
             hint = (f"{php_label}：{env['php_exe']}<br>"
                     f"<span style='color:#8B93A7'>{tail}</span>")
         elif running:
-            hint = ("Docker 引擎已在运行（靶场本身还没启动），可以直接点「一键配置环境」；"
+            src = "WSL2 · Ubuntu 里的原生引擎" if backend == "wsl" else "Windows 上的 Docker Desktop"
+            hint = (f"Docker 引擎已在运行（{src}，靶场本身还没启动），可以直接点「一键配置环境」；"
                     "镜像会走国内可信镜像站拉取。")
         elif has_php:
             hint = (f"{php_label}：{env['php_exe']}<br>"
                     "<span style='color:#8B93A7'>这个靶场要先点「一键下载靶场源码」，再点「一键配置环境」。</span>")
         elif installed:
-            hint = ("Docker 已经装了，但引擎没启动 —— 直接点「一键配置环境」，会自动帮你启动 Docker Desktop"
-                    "（首次 1~2 分钟）。")
+            if backend == "wsl":
+                hint = ("Docker Engine 已经装在 WSL2 里了，只是服务没启动 —— 直接点「一键配置环境」，"
+                        "会自动执行 `wsl -d Ubuntu sudo service docker start`。")
+            else:
+                hint = ("Docker 已经装了，但引擎没启动 —— 直接点「一键配置环境」，会自动帮你启动。")
         else:
-            hint = (
-                "本机没有可用的 Docker 引擎，也没有 PHP 运行时。<br>"
-                "点「一键安装 PHP 运行时」（约 30 MB，免安装、解压即用）再点「一键下载靶场源码」，"
-                "不用去任何面板里装东西。"
-                + (f"<br><span style='color:#8B93A7'>已有小皮面板：{env.get('phpstudy_client')}"
-                   "（面板里没装 PHP 套件，本软件不依赖它）</span>" if env.get("phpstudy_client") else "")
-                + f"<br><span style='color:#8B93A7'>Docker Desktop 安装包国内没有镜像站，走官网 CDN；"
-                  f"下不动就点上面那个官网地址用浏览器下。</span>")
+            if not env.get("wsl"):
+                head = ("本机还没装 WSL —— 先开管理员 PowerShell 执行 "
+                        "`wsl --install -d Ubuntu`，重启后再回来点「一键安装 Docker Engine」。")
+            elif not env.get("wsl_distro"):
+                head = ("WSL 里没有 Ubuntu —— 先执行 `wsl --install -d Ubuntu`，装好再试一次。")
+            else:
+                head = ("WSL Ubuntu 已经就位，但里面还没装 Docker —— 点「一键安装 Docker Engine」"
+                        "（apt 装 docker.io，约 80 MB，2~5 分钟，不下载 600 MB 的 Docker Desktop）。")
+            hint = (head + "<br>"
+                    "PHP 那条路随时能用：点「一键安装 PHP 运行时」（约 30 MB，免安装、解压即用），"
+                    "XSS-Labs 这类纯 PHP 靶场不依赖 Docker。"
+                    + (f"<br><span style='color:#8B93A7'>已有小皮面板：{env.get('phpstudy_client')}"
+                       "（面板里没装 PHP 套件，本软件不依赖它）</span>" if env.get("phpstudy_client") else ""))
         self._env_conclusion = hint
         self._render_env_hint(hint)
 

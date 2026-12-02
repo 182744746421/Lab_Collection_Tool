@@ -21,7 +21,7 @@ from core.config import app_dir, load_config, save_config
 
 APP_NAME = "LabCollectionTool"
 APP_TITLE = "靶场工具"
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.2.5"
 REPO = "182744746421/Lab_Collection_Tool"
 REPO_URL = f"https://github.com/{REPO}"
 ISSUES_URL = f"{REPO_URL}/issues"

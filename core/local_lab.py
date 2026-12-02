@@ -129,19 +129,16 @@ DOWNLOAD_DIR = Path.home() / "Downloads"
 
 PACKAGES: dict[str, dict] = {
     "docker": {
-        "label": "Docker Desktop",
-        "filename": "Docker Desktop Installer.exe",
-        # 国内几个大镜像站（阿里云/华为云/清华/中科大/南大）实测都没有 Docker Desktop
-        # 安装包目录（404 或只有 Directory 门户页），所以安装包只能走官网 CDN，
-        # 这里按顺序试两个官网入口；国内提速靠“镜像拉取走可信镜像站”（见 _DOCKER_MIRRORS）
+        "label": "Docker Engine（WSL2）",
+        "filename": "Docker Desktop Installer.exe",   # 仅 Desktop 兜底时用，正常路径不下载
         "url": "https://desktop.docker.com/win/stable/amd64/Docker%20Desktop%20Installer.exe",
         "urls": [
             "https://desktop.docker.com/win/stable/amd64/Docker%20Desktop%20Installer.exe",
             "https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe",
         ],
-        "page": "https://www.docker.com/products/docker-desktop/",
-        "size": "约 600 MB，装完自带 PHP/MySQL 一键镜像",
-        "note": "安装包只有官网源（国内镜像站无镜像）",
+        "page": "https://docs.docker.com/engine/install/ubuntu/",
+        "size": "约 80 MB（WSL Ubuntu 里 apt 装 docker.io，不下载 600 MB 的 Desktop）",
+        "note": "原生 docker-ce/docker.io 装在 WSL2 Ubuntu 里，Windows 侧不装 Desktop",
     },
     "phpstudy": {
         "label": "phpStudy 面板（小皮）",
@@ -207,19 +204,40 @@ def detect_env(force: bool = False, log=None) -> dict:
         except Exception:
             pass
 
-    say("① 查找 Docker 命令（PATH / Program Files / 各盘 Docker\\Docker\\resources\\bin）")
+    say("① 检查 WSL Ubuntu 里的 Docker Engine（比赛机推荐的唯一后端）")
     dex = _docker_exe(force)
+    wsl_ok = bool(wsl_exe())
+    eng_ver = ""
+    distro = False
     running = False
-    if dex:
-        say(f"　✓ 找到 docker.exe：{dex}")
-        say("② 检查 Docker 引擎是否在运行（docker info）")
-        running = _docker_ok()
-        say("　✓ 引擎已响应，可以直接跑容器" if running else
-            "　✗ 引擎没响应 —— Docker Desktop 装了但没启动")
+    if wsl_ok:
+        eng_ver = wsl_docker_version(force)
+        if eng_ver:
+            say(f"　✓ WSL {WSL_DISTRO}：Docker Engine {eng_ver}（/usr/bin/docker）")
+        else:
+            distro = wsl_has_distro()
+            say(f"　✗ WSL 在，但 {WSL_DISTRO} 里还没有原生 docker（{'发行版在' if distro else '发行版也不在'}）")
     else:
-        say("　✗ 没找到 docker.exe，本机没装 Docker")
+        say("　✗ 本机没装 WSL（wsl.exe 不存在）")
 
-    say("③ 查找 PHP 运行时（软件自带 runtime / PATH / phpstudy·xampp·wamp·laragon）")
+    say("② 查 Windows 侧的 Docker（Desktop 只是备选）")
+    if dex:
+        say(f"　· 找到 docker.exe：{dex}")
+    else:
+        say("　· 没装 Docker Desktop（不影响，装了 WSL 引擎也够）")
+
+    say("③ 检查引擎是否在运行（docker info）")
+    running = _docker_ok()
+    if running:
+        say("　✓ 引擎已响应，可以直接跑容器")
+    elif eng_ver:
+        say("　✗ WSL 里的 docker 服务没起来（点「一键配置环境」会自动启）")
+    elif dex:
+        say("　✗ 引擎没响应 —— Docker Desktop 装了但没启动")
+    else:
+        say("　✗ 没有可用引擎")
+
+    say("④ 查找 PHP 运行时（软件自带 runtime / PATH / phpstudy·xampp·wamp·laragon）")
     pex = _php_exe(force)
     ver = ""
     if pex:
@@ -228,12 +246,16 @@ def detect_env(force: bool = False, log=None) -> dict:
     else:
         say("　✗ 没找到能跑的 php.exe")
 
-    say(f"④ 检测完成，用时 {time.time() - t0:.1f}s")
+    say(f"⑤ 检测完成，用时 {time.time() - t0:.1f}s")
     return {
         "docker": running,
-        "docker_installed": bool(dex),
+        "docker_installed": bool(eng_ver) or bool(dex),
         "docker_exe": dex,
         "docker_running": running,
+        "docker_backend": "wsl" if eng_ver else ("desktop" if dex else ""),
+        "engine_version": eng_ver,
+        "wsl": wsl_ok,
+        "wsl_distro": distro,
         "desktop_exe": _docker_desktop_exe(),
         "php": bool(pex),
         "php_exe": pex,
@@ -692,16 +714,31 @@ def _kill_tree(pid: int) -> None:
 
 
 def _docker_ok() -> bool:
-    if not _docker_exe():
+    argv = docker_argv()
+    if not argv:
         return False
-    code, _ = _run(f'"{_docker_exe()}" info', timeout=15)
-    return code == 0
+    try:
+        p = subprocess.run(argv + ["info"], capture_output=True, timeout=25,
+                           creationflags=_NO_WINDOW)
+        return p.returncode == 0
+    except Exception:
+        return False
 
 
 def ensure_docker(notify=None, timeout: float = 180.0) -> bool:
-    """Docker 引擎没跑就把它拉起来；已装未启动时这一步很关键"""
+    """Docker 引擎没跑就把它拉起来（WSL 引擎 / Desktop 两条路）"""
     if _docker_ok():
         return True
+    if use_wsl_docker():
+        if notify:
+            notify(f"正在启动 WSL {WSL_DISTRO} 里的 Docker 服务…")
+        wsl_run(["bash", "-lc", "systemctl start docker 2>/dev/null || service docker start"], 90)
+        end = time.time() + timeout
+        while time.time() < end:
+            if _docker_ok():
+                return True
+            time.sleep(6)
+        return _docker_ok()
     exe = _docker_desktop_exe()
     if not exe:
         return False
@@ -748,11 +785,11 @@ def _image_candidates(image: str) -> list:
 
 def _docker_pull(image: str, notify=None, timeout: float = 1200.0) -> bool:
     """docker pull，把进度行回抛给界面（不然拉镜像时界面一片空白）"""
-    exe = _docker_exe()
-    if not exe:
+    argv = docker_argv()
+    if not argv:
         return False
     try:
-        proc = subprocess.Popen([exe, "pull", image], stdout=subprocess.PIPE,
+        proc = subprocess.Popen(argv + ["pull", image], stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, bufsize=1,
                                 creationflags=CREATE_NO_WINDOW)
     except Exception:
@@ -845,6 +882,174 @@ def _docker_desktop_exe() -> str:
     return ""
 
 
+# ---------------------------------------------------------------- WSL2 里的原生 Docker Engine
+# 比赛机推荐：Windows 只装 WSL2 + Ubuntu，Docker Engine（docker.io / docker-ce）装在 Ubuntu 里，
+# 不装 Docker Desktop（省内存、无 GUI），本软件通过 `wsl -d Ubuntu -u root -- /usr/bin/docker` 调它。
+WSL_DISTRO = "Ubuntu"
+_ENGINE_MIRRORS = '{"registry-mirrors":["https://docker.m.daocloud.io","https://docker.1panel.live","https://docker.1ms.run"]}'
+_WSL_CACHE: dict[str, object] = {}
+
+ENGINE_INSTALL_SCRIPT = r"""set -u
+export DEBIAN_FRONTEND=noninteractive
+echo "STEP 1/5 更新软件源"
+apt-get update -qq || echo "WARN apt update 有失败项，继续装"
+echo "STEP 2/5 安装 Docker Engine（docker.io，约 80 MB）"
+apt-get install -y --no-install-recommends docker.io || { echo "ERR apt 装 docker.io 失败"; exit 12; }
+echo "STEP 3/5 写入国内镜像加速"
+mkdir -p /etc/docker
+printf '%s\n' '""" + _ENGINE_MIRRORS + """' > /etc/docker/daemon.json
+echo "STEP 4/5 启动 Docker 服务并设为开机自启"
+systemctl enable --now docker >/dev/null 2>&1 || service docker start >/dev/null 2>&1 || true
+echo "STEP 5/5 把默认用户加进 docker 组（免 sudo）"
+U=$(getent passwd 1000 | cut -d: -f1); [ -n "${U:-}" ] && usermod -aG docker "$U" >/dev/null 2>&1 || true
+echo "VERIFY 版本："
+/usr/bin/docker --version || { echo "ERR /usr/bin/docker 不存在"; exit 13; }
+/usr/bin/docker info --format "VERIFY 引擎服务端 {{.ServerVersion}}" || { echo "ERR Docker 引擎没起来"; exit 14; }
+echo "DONE"
+"""
+
+
+def wsl_exe() -> str:
+    """wsl.exe 的路径"""
+    for p in (shutil.which("wsl.exe"),
+              os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "wsl.exe")):
+        if p and os.path.isfile(p):
+            return p
+    return ""
+
+
+def wsl_run(args, timeout: float = 60.0) -> tuple[int, str]:
+    """在 WSL 的 Ubuntu 里以 root 跑一条 Linux 命令，返回 (returncode, 输出)"""
+    w = wsl_exe()
+    if not w:
+        return 1, "没有找到 wsl.exe（本机没装 WSL）"
+    try:
+        p = subprocess.run([w, "-d", WSL_DISTRO, "-u", "root", "--", *args],
+                           capture_output=True, timeout=timeout, creationflags=_NO_WINDOW)
+        out = ((p.stdout or b"") + (p.stderr or b"")).decode("utf-8", "ignore")
+        return p.returncode, out
+    except Exception as e:
+        return 1, str(e)
+
+
+def wsl_has_distro() -> bool:
+    """WSL 里有没有 Ubuntu（wsl -l 的输出是 UTF-16，不能直接信解码）"""
+    w = wsl_exe()
+    if not w:
+        return False
+    try:
+        p = subprocess.run([w, "-l", "-q"], capture_output=True, timeout=20,
+                           creationflags=_NO_WINDOW)
+        raw = (p.stdout or b"")
+        txt = raw.decode("utf-16-le", "ignore") + raw.decode("utf-8", "ignore")
+        return WSL_DISTRO.lower() in txt.lower()
+    except Exception:
+        return False
+
+
+def wsl_docker_version(force: bool = False) -> str:
+    """WSL Ubuntu 里原生 docker 的版本号（如 29.1.3）；没装/跑不起来返回 "" """
+    if not force and "engine_ver" in _WSL_CACHE:
+        return str(_WSL_CACHE.get("engine_ver") or "")
+    ver = ""
+    code, out = wsl_run(["/usr/bin/docker", "--version"], timeout=25)
+    if code == 0:
+        m = re.search(r"Docker version ([0-9]+\.[0-9]+\.[0-9]+)", out)
+        if m:
+            ver = m.group(1)
+    _WSL_CACHE["engine_ver"] = ver
+    return ver
+
+
+def use_wsl_docker() -> bool:
+    """优先用 WSL 里的原生引擎（装了就用它，比赛机不装 Docker Desktop）"""
+    return bool(wsl_docker_version())
+
+
+def docker_argv(force: bool = False) -> list:
+    """dockerd 的调用前缀：WSL 引擎 -> [wsl.exe,-d,Ubuntu,-u,root,--,/usr/bin/docker]"""
+    if use_wsl_docker():
+        return [wsl_exe() or "wsl.exe", "-d", WSL_DISTRO, "-u", "root", "--", "/usr/bin/docker"]
+    exe = _docker_exe(force)
+    return [exe] if exe else []
+
+
+def install_docker_engine(log=None, cancel=None, timeout: float = 1800.0) -> tuple[bool, str]:
+    """在 WSL Ubuntu 里装原生 Docker Engine（不下载 600 MB 的 Docker Desktop）
+
+    log(str)：一行一行的安装日志；cancel：threading.Event，置位即中断。
+    """
+    w = wsl_exe()
+    if not w:
+        return False, ("本机没装 WSL。先用管理员 PowerShell 执行 `wsl --install -d Ubuntu`，"
+                       "重启后回来再点这个按钮。")
+    if not wsl_has_distro():
+        return False, (f"WSL 里没有 {WSL_DISTRO} 发行版。先执行 `wsl --install -d {WSL_DISTRO}`，"
+                       "装好再点这个按钮。")
+
+    def say(s: str) -> None:
+        if log:
+            try:
+                log(s)
+            except Exception:
+                pass
+
+    try:
+        proc = subprocess.Popen([w, "-d", WSL_DISTRO, "-u", "root", "--",
+                                 "bash", "-lc", ENGINE_INSTALL_SCRIPT],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1, creationflags=_NO_WINDOW)
+    except Exception as e:
+        return False, f"启动 WSL 安装进程失败：{e}"
+
+    tail: list = []
+    end = time.time() + timeout
+    ok = False
+    try:
+        for line in proc.stdout:
+            line = (line or "").strip()
+            if not line:
+                continue
+            tail.append(line)
+            tail = tail[-40:]
+            say(line)
+            if cancel is not None and cancel.is_set():
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return False, "已取消"
+            if time.time() > end:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return False, "安装超时（网络太慢？可以在 WSL 里手动执行 apt 安装）"
+        proc.wait(timeout=30)
+        ok = proc.returncode == 0 and "DONE" in tail[-3:]
+    except Exception as e:
+        return False, f"安装过程出错：{e}"
+    finally:
+        _WSL_CACHE.pop("engine_ver", None)
+
+    if not ok:
+        return False, ("安装没跑完，最后几行：\n" + "\n".join(tail[-6:]))
+    ver = wsl_docker_version(force=True)
+    if not ver:
+        return False, "装完但 docker --version 还是拿不到版本，检查 WSL 里 /usr/bin/docker 是否存在。"
+    return True, f"Docker Engine {ver} 已装好（WSL2 · {WSL_DISTRO}）"
+
+
+def wsl_engine_status() -> dict:
+    """给界面用：WSL/引擎各自到不到位"""
+    return {
+        "wsl": bool(wsl_exe()),
+        "distro": wsl_has_distro(),
+        "engine_version": wsl_docker_version(),
+        "backend": "wsl" if use_wsl_docker() else "",
+    }
+
+
 _PHP_CACHE: list = []
 _PHP_RUN_CACHE: dict[str, str] = {}
 
@@ -935,6 +1140,10 @@ def _php_exe(force: bool = False) -> str:
 
 
 def _dk() -> str:
+    """docker 命令前缀（shell 字符串形式）：WSL 引擎优先，否则用 Windows 上的 docker.exe"""
+    if use_wsl_docker():
+        w = wsl_exe() or "wsl.exe"
+        return f'"{w}" -d {WSL_DISTRO} -u root -- /usr/bin/docker'
     exe = _docker_exe()
     return f'"{exe}"' if exe else "docker"
 
@@ -1065,10 +1274,21 @@ class LocalLabManager(QObject):
                     self.changed.emit(key, "starting", "Docker 引擎没起来，改用本机 PHP 直接启动…")
                     return self._start_php(key, recipe)
                 self._restore(key, silent=True)
-                msg = ("Docker Desktop 已装但引擎没起来（或没装成功）。\n\n"
-                       "手动打开 Docker Desktop，等左下角显示 Running 后再点「一键配置环境」；"
-                       "或者先点「一键安装 PHP 运行时」，这条路线不需要 Docker。\n\n"
-                       + (recipe.get("tips") or ""))
+                if use_wsl_docker():
+                    msg = ("WSL 里的 Docker Engine 装了，但服务没起来。\n\n"
+                           "在 Windows 里执行一次：wsl -d Ubuntu -u root service docker start\n"
+                           "再点「一键配置环境」；或者先点「一键安装 PHP 运行时」，这条路线不需要 Docker。\n\n"
+                           + (recipe.get("tips") or ""))
+                elif wsl_exe():
+                    msg = ("WSL 里还没装 Docker Engine。\n\n"
+                           "点菜单页那个「一键安装 Docker Engine（WSL2）」按钮（apt 装，约 80 MB），"
+                           "装完再点「一键配置环境」；或者先装 PHP 运行时走 PHP 路线。\n\n"
+                           + (recipe.get("tips") or ""))
+                else:
+                    msg = ("Docker 引擎没起来（本机也没有 WSL）。\n\n"
+                           "开管理员 PowerShell 执行 wsl --install -d Ubuntu，重启后点「一键安装 Docker Engine」；"
+                           "或者先点「一键安装 PHP 运行时」，这条路线不需要 Docker。\n\n"
+                           + (recipe.get("tips") or ""))
                 with self._lock:
                     self._sessions[key] = {"state": "failed", "message": msg, "url": url}
                 self.changed.emit(key, "failed", msg)
@@ -1092,9 +1312,10 @@ class LocalLabManager(QObject):
                     self.changed.emit(key, "starting", "镜像拉不到，改用本机 PHP 直接启动…")
                     return self._start_php(key, recipe)
                 self._restore(key, silent=True)
-                msg = ("镜像拉不下来（docker.io 在国内经常被墙）。\n\n"
-                       "可以在 Docker Desktop 设置里配一个镜像加速源，或手动执行：\n"
-                       f"docker pull docker.1ms.run/{image}\n\n"
+                hint_dk = ("wsl -d Ubuntu -u root /usr/bin/docker" if use_wsl_docker() else "docker")
+                msg = ("三个国内镜像站都没拉到镜像（网络抖动或镜像名不对）。\n\n"
+                       f"可以手动试：{hint_dk} pull docker.1ms.run/{image}\n"
+                       "镜像加速源已经写进 daemon.json（DaoCloud / 1Panel / 1ms 三个）。\n\n"
                        + (recipe.get("tips") or ""))
                 with self._lock:
                     self._sessions[key] = {"state": "failed", "message": msg, "url": url}
