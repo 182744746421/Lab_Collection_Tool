@@ -1012,7 +1012,7 @@ class PageMenu(QWidget):
                 return
             if k:
                 self._opened_key = k
-            QDesktopServices.openUrl(QUrl(url))
+            self._open_url_guarded(url)
             self.range_opened.emit(url)
         elif err:
             dialogs.warn(self, "无法自动进入", err)
@@ -1391,7 +1391,7 @@ class PageMenu(QWidget):
                 self._overlay.finish(True, "靶场已就绪，正在打开…")
             else:
                 self._opened_key = key
-                QDesktopServices.openUrl(QUrl(url))
+                self._open_url_guarded(url)
                 self.range_opened.emit(url)
         elif state == "failed":
             if self._overlay is not None:
@@ -1402,6 +1402,21 @@ class PageMenu(QWidget):
                 dialogs.warn(self, "无法自动进入", message)
 
     # ------------------------------------------------------------ 打开 / 复制
+    def _open_url_guarded(self, url: str) -> None:
+        """所有靶场统一的打开入口：国内 / 国外 / 本地都走这里。
+
+        做三件事：备份并切到 DHCP 默认 DNS（一次 UAC，助手后台待命）→
+        自动识别默认浏览器打开 → 按标签页监控，标签全关掉再还原 DNS。
+        """
+        if not url:
+            return
+        name = (self._current_item or {}).get("name", "")
+        try:
+            from core import lab_session
+            lab_session.open_lab(url, name)
+        except Exception:
+            QDesktopServices.openUrl(QUrl(url))
+
     def _open_current_url(self) -> None:
         url = self._current_url
         if self._recipe:

@@ -1,8 +1,8 @@
 [Setup]
 AppId={{8F3A2C11-9D4B-4F6E-8A21-5C7E9B3D1A02}
 AppName=靶场工具
-AppVersion=1.2.6
-AppVerName=靶场工具 1.2.6
+AppVersion=1.2.7
+AppVerName=靶场工具 1.2.7
 AppPublisher=Lab Collection Tool
 AppPublisherURL=https://github.com/182744746421/Lab_Collection_Tool
 AppSupportURL=https://github.com/182744746421/Lab_Collection_Tool
@@ -11,7 +11,7 @@ DefaultDirName={autopf}\靶场工具
 DefaultGroupName=靶场工具
 DisableProgramGroupPage=yes
 OutputDir=发布
-OutputBaseFilename=LabTool_v1.2.6_setup
+OutputBaseFilename=LabTool_v1.2.7_setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -21,7 +21,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=assets\app.ico
 UninstallDisplayIcon={app}\靶场工具.exe
 UninstallDisplayName=靶场工具
-VersionInfoVersion=1.2.6.0
+VersionInfoVersion=1.2.7.0
 VersionInfoProductName=靶场工具
 VersionInfoDescription=靶场工具 安装程序
 
@@ -53,4 +53,5 @@ Filename: "{app}\靶场工具.exe"; Description: "立即启动 靶场工具"; Fl
 Type: filesandordirs; Name: "{app}\cache"
 Type: filesandordirs; Name: "{app}\log"
 Type: filesandordirs; Name: "{app}\data"
+
 
